@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.5.4
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| ceeb1a1 | fix: align version fallback | asphyx |
+| b809033 | docs: record repository migration | asphyx |
+
 ## v1.5.3
 
 | References | Description | Author(s) |
