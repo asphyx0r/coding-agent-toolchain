@@ -357,6 +357,11 @@ Scripts report `git describe --tags --long --always --dirty` when they run
 from a Git checkout. If Git or `.git` metadata is unavailable, they fall back
 to `v1.5.2`. `CHANGELOG.md` uses tag sections for release entries.
 
+## Repository Migration
+
+The validated 2026-07-18 move from Google Drive to the local Codex workspace
+is recorded in [`MIGRATION.md`](MIGRATION.md).
+
 ## Contributing
 
 Use Conventional Commit headers for repository commits. Repository-level commit
