@@ -795,7 +795,7 @@ function Test-CliHelp {
         Test-ResultText `
             -Name "CLI-001 ${Platform}: $helpOption shows fallback version" `
             -Result $result `
-            -ExpectedText "v1.5.2"
+            -ExpectedText "v1.5.3"
         foreach ($option in @('--config', '--verbose', '--dry-run', '--remove', '--check-path', '--prefix', '--help')) {
             Test-ResultText -Name "CLI-001 ${Platform}: $helpOption lists $option" -Result $result -ExpectedText $option
         }
