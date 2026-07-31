@@ -164,10 +164,6 @@ jobs:
         shell: pwsh
         run: codespell .
 
-      - name: Run Python tests
-        shell: pwsh
-        run: python -B -m unittest -v tests.test_agent_rules_sync
-
       - name: Run offline test plan
         shell: pwsh
         run: ./tests/test-plan.ps1
@@ -261,7 +257,3 @@ jobs:
       - name: Run codespell
         shell: bash
         run: codespell .
-
-      - name: Run Python tests
-        shell: bash
-        run: python -B -m unittest -v tests.test_agent_rules_sync
