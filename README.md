@@ -55,6 +55,43 @@ Supported arguments:
 - `-r`, `--remove`: removes tools that were installed by Coding Agent Toolchain.
 - `-h`, `--help`: prints the script version and help.
 
+## Agent Rule Synchronization
+
+`tools/agent-rules-sync.py` synchronizes the six root agent instruction files
+from an exact SemVer-tagged checkout of `agent-coding-rules`. The tool has no
+repository registry and never creates branches, commits, or pull requests.
+
+Inspect a repository without modifying it:
+
+```powershell
+python .\tools\agent-rules-sync.py plan `
+  --source ..\agent-coding-rules `
+  --target .
+```
+
+Apply a clean plan with an external rollback archive:
+
+```powershell
+python .\tools\agent-rules-sync.py apply `
+  --source ..\agent-coding-rules `
+  --target . `
+  --backup-directory ..\agent-rules-backups
+```
+
+The repository-owned `Agent rules update` workflow resolves the latest stable
+rules release, runs the same tool, validates the result, and opens or updates
+the `automation/agent-rules-update` pull request. It requires a GitHub App
+client ID in `RULE_SYNC_APP_CLIENT_ID` and private key in
+`RULE_SYNC_APP_PRIVATE_KEY`. The workflow creates separate short-lived tokens:
+one has content and pull-request write access only to the target repository,
+and the other has read-only content access to source repositories.
+
+Each consumer owns its workflow and pins the synchronization tool to a
+`coding-agent-toolchain` release such as `v1.6.0`. The App must be installed on
+the consumer, `agent-coding-rules`, and `coding-agent-toolchain`. The toolchain
+does not contain a consumer registry and does not dispatch updates to other
+repositories.
+
 ## Default Directories
 
 ### Windows
@@ -355,7 +392,7 @@ reporting.
 
 Scripts report `git describe --tags --long --always --dirty` when they run
 from a Git checkout. If Git or `.git` metadata is unavailable, they fall back
-to `v1.5.3`. `CHANGELOG.md` uses tag sections for release entries.
+to `v1.5.4`. `CHANGELOG.md` uses tag sections for release entries.
 
 ## Repository Migration
 

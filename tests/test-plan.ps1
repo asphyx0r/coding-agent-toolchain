@@ -795,7 +795,7 @@ function Test-CliHelp {
         Test-ResultText `
             -Name "CLI-001 ${Platform}: $helpOption shows fallback version" `
             -Result $result `
-            -ExpectedText "v1.5.3"
+            -ExpectedText "v1.5.4"
         foreach ($option in @('--config', '--verbose', '--dry-run', '--remove', '--check-path', '--prefix', '--help')) {
             Test-ResultText -Name "CLI-001 ${Platform}: $helpOption lists $option" -Result $result -ExpectedText $option
         }
@@ -4453,6 +4453,7 @@ function Invoke-YamlFallback {
         Get-RepositoryPath -RelativePath '.yamllint'
         Get-RepositoryPath -RelativePath '.markdownlint-cli2.yaml'
         Get-RepositoryPath -RelativePath 'config/tools.yaml'
+        Get-RepositoryPath -RelativePath '.github/workflows/agent-rules-update.yml'
         Get-RepositoryPath -RelativePath '.github/workflows/validation.yml'
         Get-RepositoryPath -RelativePath '.github/dependabot.yml'
     )
@@ -5141,6 +5142,7 @@ function Invoke-StaticCheck {
             '.yamllint'
             '.markdownlint-cli2.yaml'
             'config/tools.yaml'
+            '.github/workflows/agent-rules-update.yml'
             '.github/workflows/validation.yml'
             '.github/dependabot.yml'
         ) `

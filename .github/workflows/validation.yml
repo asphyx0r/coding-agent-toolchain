@@ -16,6 +16,7 @@ env:
   NODE_VERSION: 22.12.0
   PSSCRIPTANALYZER_VERSION: 1.25.0
   PYTHON_VERSION: 3.13.1
+  RUFF_VERSION: 0.15.22
   SHELLCHECK_VERSION: 0.11.0
   SHELLCHECK_LINUX_X64_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
   SHELLCHECK_WINDOWS_X64_SHA256: 8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e
@@ -53,7 +54,8 @@ jobs:
           npm install --global "markdownlint-cli2@$env:MARKDOWNLINT_CLI2_VERSION"
           python -m pip install `
             "yamllint==$env:YAMLLINT_VERSION" `
-            "codespell==$env:CODESPELL_VERSION"
+            "codespell==$env:CODESPELL_VERSION" `
+            "ruff==$env:RUFF_VERSION"
           $shellCheckBase = "https://github.com/koalaman/shellcheck/releases/download"
           $shellCheckArchive = "shellcheck-v$env:SHELLCHECK_VERSION.zip"
           $shellCheckWorkdir = Join-Path $env:RUNNER_TEMP "shellcheck-$env:SHELLCHECK_VERSION"
@@ -94,11 +96,20 @@ jobs:
         shell: pwsh
         run: >-
           yamllint .yamllint .markdownlint-cli2.yaml config/tools.yaml
+          .github/workflows/agent-rules-update.yml
           .github/workflows/validation.yml .github/dependabot.yml
 
       - name: Run actionlint
         shell: pwsh
-        run: actionlint .github/workflows/validation.yml
+        run: >-
+          actionlint .github/workflows/agent-rules-update.yml
+          .github/workflows/validation.yml
+
+      - name: Run Ruff
+        shell: pwsh
+        run: >-
+          ruff check tools/agent-rules-sync.py
+          tests/test_agent_rules_sync.py
 
       - name: Run EditorConfig check
         shell: pwsh
@@ -159,6 +170,10 @@ jobs:
         shell: pwsh
         run: codespell .
 
+      - name: Run Python tests
+        shell: pwsh
+        run: python -B -m unittest -v tests.test_agent_rules_sync
+
       - name: Run offline test plan
         shell: pwsh
         run: ./tests/test-plan.ps1
@@ -193,7 +208,8 @@ jobs:
           npm install --global "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}"
           python -m pip install \
             "yamllint==${YAMLLINT_VERSION}" \
-            "codespell==${CODESPELL_VERSION}"
+            "codespell==${CODESPELL_VERSION}" \
+            "ruff==${RUFF_VERSION}"
           shellcheck_base="https://github.com/koalaman/shellcheck/releases/download"
           shellcheck_archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
           shellcheck_workdir="${RUNNER_TEMP}/shellcheck-${SHELLCHECK_VERSION}"
@@ -219,11 +235,20 @@ jobs:
         shell: bash
         run: >-
           yamllint .yamllint .markdownlint-cli2.yaml config/tools.yaml
+          .github/workflows/agent-rules-update.yml
           .github/workflows/validation.yml .github/dependabot.yml
 
       - name: Run actionlint
         shell: bash
-        run: actionlint .github/workflows/validation.yml
+        run: >-
+          actionlint .github/workflows/agent-rules-update.yml
+          .github/workflows/validation.yml
+
+      - name: Run Ruff
+        shell: bash
+        run: >-
+          ruff check tools/agent-rules-sync.py
+          tests/test_agent_rules_sync.py
 
       - name: Run EditorConfig check
         shell: bash
@@ -248,3 +273,7 @@ jobs:
       - name: Run codespell
         shell: bash
         run: codespell .
+
+      - name: Run Python tests
+        shell: bash
+        run: python -B -m unittest -v tests.test_agent_rules_sync

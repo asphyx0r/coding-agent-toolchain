@@ -146,9 +146,9 @@ Apply these rules before creating any commit.
   higher-priority project instruction, repository-specific `.gitmessage`,
   resolved commitlint configuration, or explicit documented project convention
   requires a different format.
-- Write the header as `type[optional scope][optional !]: description` when
-  Conventional Commits are used. The `type` and `description` are required;
-  the `scope` and `!` marker are optional.
+- Write the header as `type(scope)[optional !]: description` when
+  Conventional Commits are used in this repository. The `type`, `scope`, and
+  `description` are required; the `!` marker is optional.
 - Use `feat` only when the commit adds a user-visible or project-visible
   feature to the application, library, repository, or tooling.
 - Use `fix` only when the commit corrects a bug, broken behavior, invalid
@@ -161,6 +161,9 @@ Apply these rules before creating any commit.
 - Do not invent a commit type when the repository defines an explicit
   `type-enum`. Choose one of the configured types or ask the user when no
   configured type fits the staged change set.
+- Do not invent a commit scope when the repository defines an explicit
+  `scope-enum`. Choose one of the configured scopes or ask the user when no
+  configured scope fits the staged change set.
 - Add a scope only when it identifies a meaningful repository area, such as a
   package, module, application, documentation area, configuration area, tooling
   area, or CI component.
@@ -229,7 +232,7 @@ Apply these rules before creating any commit.
 ### Safety
 
 - Before generating the final commit message, inspect the resolved commitlint
-  configuration with `npx commitlint --print-config json` when commitlint is
+  configuration with `commitlint --print-config json` when commitlint is
   available in the repository.
 - Treat the resolved commitlint configuration as the repository contract for
   types, scopes, parser presets, length limits, breaking-change policy, and
@@ -257,11 +260,11 @@ Apply these rules before creating any commit.
 - Validate the final candidate commit message with commitlint before running
   `git commit` when commitlint is available or required by the repository.
 - For single-line messages, validation by piping the exact message to
-  `npx commitlint` is acceptable when the shell command preserves the message
+  `commitlint` is acceptable when the shell command preserves the message
   byte-for-byte.
 - For multi-line messages or messages containing shell-sensitive characters,
   write the candidate message to a temporary file and validate that file with
-  `npx commitlint --edit <path>` or a repository-defined equivalent.
+  `commitlint --edit <path>` or a repository-defined equivalent.
 - Use a `commit-msg` hook for local commit message validation when configuring
   local commit validation. Do not rely on a `pre-commit` hook for commit message
   linting.
@@ -307,9 +310,9 @@ Apply these rules before creating any commit.
   when they do not represent the staged changes:
 
   ```text
-  feat(parser): add array parsing
-  fix(server): send cors headers
-  docs: correct changelog typo
-  refactor(api): simplify request validation
-  feat(api)!: remove deprecated endpoint
+  feat(language): add array parsing
+  fix(ci): send validation output
+  docs(changelog): correct release typo
+  refactor(validation): simplify checks
+  feat(commit)!: require commit scopes
   ```
