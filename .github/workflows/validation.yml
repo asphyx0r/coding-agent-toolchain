@@ -105,12 +105,6 @@ jobs:
           actionlint .github/workflows/agent-rules-update.yml
           .github/workflows/validation.yml
 
-      - name: Run Ruff
-        shell: pwsh
-        run: >-
-          ruff check --no-cache tools/agent-rules-sync.py
-          tests/test_agent_rules_sync.py
-
       - name: Run EditorConfig check
         shell: pwsh
         run: editorconfig-checker .
@@ -243,12 +237,6 @@ jobs:
         run: >-
           actionlint .github/workflows/agent-rules-update.yml
           .github/workflows/validation.yml
-
-      - name: Run Ruff
-        shell: bash
-        run: >-
-          ruff check --no-cache tools/agent-rules-sync.py
-          tests/test_agent_rules_sync.py
 
       - name: Run EditorConfig check
         shell: bash

@@ -57,40 +57,21 @@ Supported arguments:
 
 ## Agent Rule Synchronization
 
-`tools/agent-rules-sync.py` synchronizes the six root agent instruction files
-from an exact SemVer-tagged checkout of `agent-coding-rules`. The tool has no
-repository registry and never creates branches, commits, or pull requests.
+This repository is a consumer of the canonical rules in
+`agent-coding-rules`. Its repository-owned `Agent rules update` workflow
+resolves the latest stable source release, uses the synchronization engine from
+that same release, and opens or updates the
+`automation/agent-rules-update` pull request.
 
-Inspect a repository without modifying it:
+Configure `AGENT_RULES_APP_CLIENT_ID` as a repository variable and
+`AGENT_RULES_APP_PRIVATE_KEY` as a repository secret. The GitHub App needs
+**Contents** and **Pull requests** write access only to this target repository.
+Set `AGENT_RULES_SYNC_ENABLED=false` as a repository Actions variable to
+suspend synchronization intentionally.
 
-```powershell
-python .\tools\agent-rules-sync.py plan `
-  --source ..\agent-coding-rules `
-  --target .
-```
-
-Apply a clean plan with an external rollback archive:
-
-```powershell
-python .\tools\agent-rules-sync.py apply `
-  --source ..\agent-coding-rules `
-  --target . `
-  --backup-directory ..\agent-rules-backups
-```
-
-The repository-owned `Agent rules update` workflow resolves the latest stable
-rules release, runs the same tool, validates the result, and opens or updates
-the `automation/agent-rules-update` pull request. It requires a GitHub App
-client ID in `RULE_SYNC_APP_CLIENT_ID` and private key in
-`RULE_SYNC_APP_PRIVATE_KEY`. The workflow creates separate short-lived tokens:
-one has content and pull-request write access only to the target repository,
-and the other has read-only content access to source repositories.
-
-Each consumer owns its workflow and pins the synchronization tool to a
-`coding-agent-toolchain` release such as `v1.6.0`. The App must be installed on
-the consumer, `agent-coding-rules`, and `coding-agent-toolchain`. The toolchain
-does not contain a consumer registry and does not dispatch updates to other
-repositories.
+`coding-agent-toolchain` no longer owns or distributes the synchronization
+engine and has no registry of consumer repositories. Its tool-installation role
+is independent from rule distribution.
 
 ## Default Directories
 
