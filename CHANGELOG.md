@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.0.0
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| 987bd2b | feat(rules)!: retire sync intermediary | asphyx |
+
 ## v1.6.1
 
 | References | Description | Author(s) |
