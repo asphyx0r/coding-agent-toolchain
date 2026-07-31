@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.6.1
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| 32795c6 | fix(ci): prevent Ruff cache validation | asphyx |
+
 ## v1.6.0
 
 | References | Description | Author(s) |
