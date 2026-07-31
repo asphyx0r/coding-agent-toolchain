@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.0.1
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| ccae549 | fix(ci): remove retired rule tests | asphyx |
+
 ## v2.0.0
 
 | References | Description | Author(s) |
