@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.6.0
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| e26fe4f | feat(rules): add autonomous rule updates | asphyx |
+
 ## v1.5.4
 
 | References | Description | Author(s) |
