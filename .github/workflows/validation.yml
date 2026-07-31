@@ -108,7 +108,7 @@ jobs:
       - name: Run Ruff
         shell: pwsh
         run: >-
-          ruff check tools/agent-rules-sync.py
+          ruff check --no-cache tools/agent-rules-sync.py
           tests/test_agent_rules_sync.py
 
       - name: Run EditorConfig check
@@ -247,7 +247,7 @@ jobs:
       - name: Run Ruff
         shell: bash
         run: >-
-          ruff check tools/agent-rules-sync.py
+          ruff check --no-cache tools/agent-rules-sync.py
           tests/test_agent_rules_sync.py
 
       - name: Run EditorConfig check
