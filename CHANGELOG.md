@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.1.0
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| 8a9e4e1 | feat(tools): manage PyYAML libraries | asphyx |
+
 ## v2.0.1
 
 | References | Description | Author(s) |
