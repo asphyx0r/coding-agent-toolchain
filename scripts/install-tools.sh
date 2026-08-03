@@ -36,6 +36,8 @@ prefix_root=""
 
 tool_ids=()
 tool_executables=()
+tool_modules=()
+tool_has_python_user_library=()
 tool_version_checks=()
 tool_version_args=()
 installer_kinds=()
@@ -269,6 +271,8 @@ read_manifest() {
       tool_ids[current_index]="${matched_tool_id}"
       log_verbose "Reading manifest entry for tool '${tool_ids[current_index]}'."
       tool_executables[current_index]=""
+      tool_modules[current_index]=""
+      tool_has_python_user_library[current_index]="false"
       tool_version_checks[current_index]="command"
       tool_version_args[current_index]=""
       installer_kinds[current_index]=""
@@ -298,6 +302,11 @@ read_manifest() {
 
     if [[ "${line}" =~ ^[[:space:]]{4}executable:[[:space:]]*(.+)$ ]]; then
       tool_executables[current_index]="$(trim_manifest_value "${BASH_REMATCH[1]}")"
+      continue
+    fi
+
+    if [[ "${line}" =~ ^[[:space:]]{4}module:[[:space:]]*(.+)$ ]]; then
+      tool_modules[current_index]="$(trim_manifest_value "${BASH_REMATCH[1]}")"
       continue
     fi
 
@@ -358,7 +367,12 @@ read_manifest() {
       value="$(trim_manifest_value "${value}")"
 
       case "${key}" in
-      kind) current_block_kind="${value}" ;;
+      kind)
+        current_block_kind="${value}"
+        if [[ "${value}" == "python_user_library" ]]; then
+          tool_has_python_user_library[current_index]="true"
+        fi
+        ;;
       url) current_block_url="${value}" ;;
       release_tag) current_block_release_tag="${value}" ;;
       sha256) current_block_sha256="${value}" ;;
@@ -401,13 +415,23 @@ read_manifest() {
       return 1
     fi
 
-    if [[ -z "${tool_executables[index]}" ]]; then
-      log_error "Tool '${tool_ids[index]}' must define an executable."
-      return 1
-    fi
-
     case "${tool_version_checks[index]}" in
-    command | command_available) ;;
+    command | command_available)
+      if [[ -z "${tool_executables[index]}" ]]; then
+        log_error "Tool '${tool_ids[index]}' must define an executable."
+        return 1
+      fi
+      ;;
+    python_module)
+      if [[ -z "${tool_modules[index]}" ]]; then
+        log_error "Tool '${tool_ids[index]}' must define a module for version_check 'python_module'."
+        return 1
+      fi
+      if [[ -n "${tool_executables[index]}" ]]; then
+        log_error "Tool '${tool_ids[index]}' must not define an executable for version_check 'python_module'."
+        return 1
+      fi
+      ;;
     *)
       log_error "Tool '${tool_ids[index]}' defines unsupported version_check '${tool_version_checks[index]}'."
       return 1
@@ -417,6 +441,12 @@ read_manifest() {
     if [[ -z "${installer_kinds[index]}" ]]; then
       installer_kinds[index]="unavailable"
       log_verbose "Tool '${tool_ids[index]}' does not define a Linux installer and will be skipped."
+    fi
+
+    if [[ "${tool_has_python_user_library[index]}" == "true" &&
+      "${tool_version_checks[index]}" != "python_module" ]]; then
+      log_error "Tool '${tool_ids[index]}' must use version_check 'python_module' with python_user_library."
+      return 1
     fi
   done
 
@@ -516,12 +546,23 @@ dry_run_tool() {
   local executable
   local verification_method="its configured version command"
 
-  executable="$(tool_executable "${index}")"
+  if [[ "${tool_version_checks[index]}" == "python_module" ]]; then
+    verification_method="Python import for module '${tool_modules[index]}'"
+    log_info "Dry-run: would check Python module '${tool_modules[index]}' for tool '${tool_ids[index]}'."
+    log_info "Dry-run: would manage Python library payload '$(python_library_site_packages_dir "${index}")'."
+    log_info "Dry-run: would expose the payload through '<selected Python user site>/coding-agent-toolchain-${tool_ids[index]}.pth'."
+  else
+    executable="$(tool_executable "${index}")"
+    if [[ "${tool_version_checks[index]}" == "command_available" ]]; then
+      verification_method="executable availability"
+    fi
+    log_info "Dry-run: would check executable '${executable}' for tool '${tool_ids[index]}'."
+  fi
+
   if [[ "${tool_version_checks[index]}" == "command_available" ]]; then
     verification_method="executable availability"
   fi
 
-  log_info "Dry-run: would check executable '${executable}' for tool '${tool_ids[index]}'."
   log_info "Dry-run: would install '${tool_ids[index]}' if required using '${installer_kinds[index]}'."
   log_info "Dry-run: would verify '${tool_ids[index]}' with ${verification_method}."
   log_info "Dry-run: would write an installation marker after a successful install."
@@ -793,7 +834,7 @@ install_marker_directory() {
   local install_dir
 
   case "${installer_kinds[index]}" in
-  conda_forge | source_make | appimage_extract | portable_archive | direct_installer)
+  conda_forge | source_make | appimage_extract | portable_archive | direct_installer | python_user_library)
     install_directory "${index}"
     ;;
   npm_global)
@@ -1369,6 +1410,284 @@ python_user_bin_dir() {
   log_verbose "Resolving Python user base with '${python_command_path} -m site --user-base'."
   user_base="$("${python_command_path}" -m site --user-base)"
   printf '%s/bin' "${user_base}"
+}
+
+python_library_site_packages_dir() {
+  local index="$1"
+  printf '%s/site-packages' "$(install_directory "${index}")"
+}
+
+python_library_metadata_path() {
+  local index="$1"
+  printf '%s/.coding-agent-toolchain-python-path' "$(install_directory "${index}")"
+}
+
+python_library_path_file_name() {
+  local index="$1"
+  printf 'coding-agent-toolchain-%s.pth' "${tool_ids[index]}"
+}
+
+safe_python_user_site_path() {
+  local python_command_path="$1"
+  local user_site_path
+  local existing_ancestor
+  local physical_ancestor
+  local home_physical
+
+  if ! user_site_path="$("${python_command_path}" -c \
+    'import os, site, sys; path = os.path.abspath(site.getusersitepackages()); print(path) if site.ENABLE_USER_SITE is True else sys.exit("Python user site is disabled.")')"; then
+    log_error "Python user site is disabled or could not be resolved."
+    return 1
+  fi
+
+  if [[ -z "${user_site_path}" || "${user_site_path}" != /* || "${user_site_path}" == *$'\n'* ||
+    "${user_site_path}" == *$'\r'* ]]; then
+    log_error "Python user site path is invalid."
+    return 1
+  fi
+
+  home_physical="$(physical_directory "${HOME}")" || {
+    log_error "Python user site requires a valid current user's HOME directory."
+    return 1
+  }
+  case "${user_site_path}" in
+  "${home_physical}" | "${home_physical}/"*) ;;
+  *)
+    log_error "Python user site is outside the current user's HOME directory."
+    return 1
+    ;;
+  esac
+
+  existing_ancestor="${user_site_path}"
+  while [[ ! -d "${existing_ancestor}" ]]; do
+    if [[ "${existing_ancestor}" == "/" ]]; then
+      log_error "Python user site path is inaccessible."
+      return 1
+    fi
+    existing_ancestor="$(dirname -- "${existing_ancestor}")"
+  done
+
+  physical_ancestor="$(physical_directory "${existing_ancestor}")" || {
+    log_error "Python user site path is inaccessible."
+    return 1
+  }
+  case "${physical_ancestor}" in
+  "${home_physical}" | "${home_physical}/"*) ;;
+  *)
+    log_error "Python user site resolves outside the current user's HOME directory."
+    return 1
+    ;;
+  esac
+
+  printf '%s' "${user_site_path}"
+}
+
+python_module_version() {
+  local index="$1"
+  local python_command_path
+  local package
+
+  python_command_path="$(python_command)" || return 1
+  package="$(require_installer_value "${installer_packages[index]}" "package" "${tool_ids[index]}")"
+  "${python_command_path}" -c \
+    'import importlib, importlib.metadata, sys; importlib.import_module(sys.argv[1]); print(importlib.metadata.version(sys.argv[2]))' \
+    "${tool_modules[index]}" "${package}"
+}
+
+python_module_directory() {
+  local index="$1"
+  local python_command_path
+
+  python_command_path="$(python_command)" || return 1
+  "${python_command_path}" -c \
+    'import importlib, os, sys; module = importlib.import_module(sys.argv[1]); print(os.path.dirname(os.path.abspath(module.__file__)))' \
+    "${tool_modules[index]}"
+}
+
+remove_managed_python_library_exposure() {
+  local index="$1"
+  local managed_directory="$2"
+  local marker_path="${managed_directory}/.coding-agent-toolchain"
+  local metadata_path
+  local path_file_path
+  local expected_name
+  local expected_payload="${managed_directory}/site-packages"
+  local home_physical
+  local path_file_directory_physical
+  local marker_lines=()
+  local metadata_lines=()
+
+  if [[ -L "${marker_path}" ]]; then
+    log_error "Installation marker is invalid; removal skipped."
+    return 1
+  fi
+  mapfile -t marker_lines <"${marker_path}" || {
+    log_error "Installation marker could not be read; removal skipped."
+    return 1
+  }
+  if ((${#marker_lines[@]} != 1)) ||
+    [[ ! "${marker_lines[0]}" =~ ^Installed\ by\ coding-agent-toolchain\ [0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ \(.+\)$ ]]; then
+    log_error "Installation marker is invalid; removal skipped."
+    return 1
+  fi
+
+  metadata_path="$(python_library_metadata_path "${index}")"
+  if [[ ! -f "${metadata_path}" || -L "${metadata_path}" ]]; then
+    log_error "Managed Python path metadata is missing; removal skipped."
+    return 1
+  fi
+  mapfile -t metadata_lines <"${metadata_path}" || {
+    log_error "Managed Python path metadata could not be read; removal skipped."
+    return 1
+  }
+  if ((${#metadata_lines[@]} != 1)); then
+    log_error "Managed Python path metadata is invalid; removal skipped."
+    return 1
+  fi
+
+  path_file_path="${metadata_lines[0]}"
+  expected_name="$(python_library_path_file_name "${index}")"
+  if [[ -z "${path_file_path}" || "${path_file_path}" != /* ||
+    "${path_file_path##*/}" != "${expected_name}" ]]; then
+    log_error "Managed Python path metadata is invalid; removal skipped."
+    return 1
+  fi
+
+  home_physical="$(physical_directory "${HOME}")" || return 1
+  case "${path_file_path}" in
+  "${home_physical}/"*) ;;
+  *)
+    log_error "Managed Python path file is outside the current user's HOME directory; removal skipped."
+    return 1
+    ;;
+  esac
+
+  if [[ ! -e "${path_file_path}" && ! -L "${path_file_path}" ]]; then
+    log_error "Managed Python path file is missing; removal skipped."
+    return 1
+  fi
+  if [[ ! -f "${path_file_path}" || -L "${path_file_path}" ]]; then
+    log_error "Managed Python path location is not a file; removal skipped."
+    return 1
+  fi
+  path_file_directory_physical="$(physical_directory "$(dirname -- "${path_file_path}")")" || {
+    log_error "Managed Python path file directory is inaccessible; removal skipped."
+    return 1
+  }
+  case "${path_file_directory_physical}" in
+  "${home_physical}" | "${home_physical}/"*) ;;
+  *)
+    log_error "Managed Python path file resolves outside the current user's HOME directory; removal skipped."
+    return 1
+    ;;
+  esac
+  if ! cmp -s -- "${path_file_path}" <(printf '%s\n' "${expected_payload}"); then
+    log_error "Managed Python path file content does not match the recorded payload; removal skipped."
+    return 1
+  fi
+
+  rm -f -- "${path_file_path}"
+}
+
+rollback_python_user_library_install() {
+  local index="$1"
+  local install_dir
+  local metadata_path
+  local path_file_path=""
+  local expected_payload
+
+  install_dir="$(install_directory "${index}")"
+  metadata_path="$(python_library_metadata_path "${index}")"
+  expected_payload="$(python_library_site_packages_dir "${index}")"
+  if [[ -f "${metadata_path}" ]]; then
+    IFS= read -r path_file_path <"${metadata_path}" || true
+  fi
+  if [[ -n "${path_file_path}" && -f "${path_file_path}" && ! -L "${path_file_path}" ]] &&
+    cmp -s -- "${path_file_path}" <(printf '%s\n' "${expected_payload}"); then
+    rm -f -- "${path_file_path}"
+  fi
+  rm -rf -- "${install_dir}"
+}
+
+install_python_user_library() {
+  local index="$1"
+  local package
+  local python_command_path
+  local install_dir
+  local site_packages_dir
+  local user_site_path
+  local path_file_path
+  local metadata_path
+  local user_site_created=0
+
+  package="$(require_installer_value "${installer_packages[index]}" "package" "${tool_ids[index]}")"
+  python_command_path="$(python_command)" || return 1
+  install_dir="$(install_directory "${index}")"
+  site_packages_dir="$(python_library_site_packages_dir "${index}")"
+  metadata_path="$(python_library_metadata_path "${index}")"
+
+  if [[ -e "${install_dir}" ]]; then
+    log_error "Managed Python library directory already exists: ${install_dir}"
+    return 1
+  fi
+  user_site_path="$(safe_python_user_site_path "${python_command_path}")" || return 1
+  ensure_user_site_pip "${python_command_path}" || return 1
+  path_file_path="${user_site_path}/$(python_library_path_file_name "${index}")"
+  if [[ -e "${path_file_path}" || -L "${path_file_path}" ]]; then
+    log_error "Python path file already exists and is not managed by this installation: ${path_file_path}"
+    return 1
+  fi
+  if [[ ! -d "${user_site_path}" ]]; then
+    user_site_created=1
+  fi
+
+  log_info "Installing '${tool_ids[index]}' with pip package '${package}' in '${site_packages_dir}'."
+  ensure_directory "${site_packages_dir}"
+  if ! "${python_command_path}" -m pip install --quiet --target "${site_packages_dir}" "${package}"; then
+    rollback_python_user_library_install "${index}"
+    return 1
+  fi
+
+  if ! ensure_directory "${user_site_path}"; then
+    rollback_python_user_library_install "${index}"
+    return 1
+  fi
+  local resolved_user_site
+  local home_physical
+  resolved_user_site="$(physical_directory "${user_site_path}")" || {
+    rollback_python_user_library_install "${index}"
+    return 1
+  }
+  home_physical="$(physical_directory "${HOME}")" || {
+    rollback_python_user_library_install "${index}"
+    return 1
+  }
+  case "${resolved_user_site}" in
+  "${home_physical}" | "${home_physical}/"*) ;;
+  *)
+    rollback_python_user_library_install "${index}"
+    log_error "Python user site resolves outside the current user's HOME directory."
+    return 1
+    ;;
+  esac
+
+  if [[ -e "${path_file_path}" || -L "${path_file_path}" ]]; then
+    rollback_python_user_library_install "${index}"
+    log_error "Python path file already exists and is not managed by this installation: ${path_file_path}"
+    return 1
+  fi
+
+  if ! printf '%s\n' "${site_packages_dir}" >"${path_file_path}" ||
+    ! printf '%s\n' "${path_file_path}" >"${metadata_path}" ||
+    ! python_module_version "${index}" >/dev/null; then
+    rollback_python_user_library_install "${index}"
+    if ((user_site_created)) && [[ -d "${user_site_path}" ]] &&
+      ! find "${user_site_path}" -mindepth 1 -print -quit | grep -q .; then
+      rmdir -- "${user_site_path}" 2>/dev/null || true
+    fi
+    log_error "Python module '${tool_modules[index]}' failed final verification."
+    return 1
+  fi
 }
 
 ensure_user_site_pip() {
@@ -2178,6 +2497,7 @@ install_tool() {
   uv_tool) install_uv_tool "${index}" ;;
   pip) install_pip_tool "${index}" ;;
   python_user) install_python_user_tool "${index}" ;;
+  python_user_library) install_python_user_library "${index}" ;;
   powershell_gallery) install_powershell_gallery_tool "${index}" ;;
   brew) install_brew_tool "${index}" ;;
   conda_forge) install_conda_forge_tool "${index}" ;;
@@ -2214,6 +2534,11 @@ is_tool_available() {
   local executable
   local executable_path
 
+  if [[ "${tool_version_checks[index]}" == "python_module" ]]; then
+    python_module_version "${index}" >/dev/null 2>&1
+    return
+  fi
+
   if [[ "${installer_kinds[index]}" == "powershell_gallery" ]]; then
     local package
     package="$(require_installer_value "${installer_packages[index]}" "package" "${tool_ids[index]}")"
@@ -2239,6 +2564,11 @@ get_tool_version() {
   local executable
   local executable_name
   local version_output
+
+  if [[ "${tool_version_checks[index]}" == "python_module" ]]; then
+    python_module_version "${index}"
+    return
+  fi
 
   if [[ "${installer_kinds[index]}" == "powershell_gallery" ]]; then
     local package
@@ -2289,6 +2619,15 @@ get_tool_directory() {
   local executable
   local executable_name
   local directory
+
+  if [[ "${tool_version_checks[index]}" == "python_module" ]]; then
+    directory="$(python_module_directory "${index}")" || return 1
+    case "${directory}" in
+    */) printf '%s' "${directory}" ;;
+    *) printf '%s/' "${directory}" ;;
+    esac
+    return
+  fi
 
   if [[ "${installer_kinds[index]}" == "powershell_gallery" ]]; then
     local package
@@ -2385,8 +2724,11 @@ path_entry_references_directory() {
 path_verification_status() {
   local status="$1"
   local directory="$2"
+  local path_applicable="$3"
 
-  if [[ "${status}" == "DryRun" ]]; then
+  if [[ "${path_applicable}" == "false" ]]; then
+    printf 'NotApplicable'
+  elif [[ "${status}" == "DryRun" ]]; then
     printf 'Simulated'
   elif [[ "${status}" == "Skipped" ]]; then
     printf 'Skipped'
@@ -2533,6 +2875,11 @@ removal_display_directory() {
   local directory
   local marker_directory
 
+  if [[ "${installer_kinds[index]}" == "python_user_library" ]]; then
+    format_directory "$(install_directory "${index}")"
+    return
+  fi
+
   if directory="$(get_tool_directory "${index}" 2>/dev/null)"; then
     printf '%s' "${directory}"
     return
@@ -2613,6 +2960,13 @@ run_remove_mode() {
     fi
 
     log_info "Removing tool '${tool_ids[index]}' directory: ${validated_directory}"
+    if [[ "${installer_kinds[index]}" == "python_user_library" ]] &&
+      ! remove_managed_python_library_exposure "${index}" "${validated_directory}"; then
+      statuses[index]="Failed"
+      details[index]="Python library exposure validation failed; removal skipped."
+      has_failure=1
+      continue
+    fi
     if ! rm -rf -- "${validated_directory}"; then
       statuses[index]="Failed"
       details[index]="Removal failed."
@@ -2840,6 +3194,7 @@ main() {
   local versions=()
   local directories=()
   local details=()
+  local path_applicable=()
   local index
   local directory
   local tool_count="${#tool_ids[@]}"
@@ -2849,7 +3204,13 @@ main() {
     versions[index]=""
     directories[index]=""
     details[index]=""
+    if [[ "${tool_version_checks[index]}" == "python_module" ]]; then
+      path_applicable[index]="false"
+    else
+      path_applicable[index]="true"
+    fi
     local needs_install=0
+    local installed_this_run=0
 
     log_info "[$((index + 1))/${tool_count}] Checking tool '${tool_ids[index]}'."
     log_verbose "Installer kind for '${tool_ids[index]}': ${installer_kinds[index]}"
@@ -2902,6 +3263,7 @@ main() {
         details[index]="Installation failed. See console output above."
         continue
       fi
+      installed_this_run=1
     fi
 
     log_info "Verifying tool '${tool_ids[index]}' after installation checks."
@@ -2909,6 +3271,10 @@ main() {
       statuses[index]="Missing"
       if [[ -z "${details[index]}" ]]; then
         details[index]="Tool is still unavailable after installation."
+      fi
+      if ((installed_this_run)) && [[ "${installer_kinds[index]}" == "python_user_library" ]]; then
+        rollback_python_user_library_install "${index}"
+        directories[index]=""
       fi
       continue
     fi
@@ -2920,11 +3286,19 @@ main() {
     if ! versions[index]="$(get_tool_version "${index}")"; then
       statuses[index]="Failed"
       details[index]="Version command failed."
+      if ((installed_this_run)) && [[ "${installer_kinds[index]}" == "python_user_library" ]]; then
+        rollback_python_user_library_install "${index}"
+        directories[index]=""
+      fi
     else
       details[index]=""
       if [[ "${statuses[index]}" == "Installed" ]] && ! write_install_marker_for_tool "${index}" "${directories[index]}"; then
         statuses[index]="Failed"
         details[index]="Installation marker could not be created."
+        if ((installed_this_run)) && [[ "${installer_kinds[index]}" == "python_user_library" ]]; then
+          rollback_python_user_library_install "${index}"
+          directories[index]=""
+        fi
         continue
       fi
       log_info "Tool '${tool_ids[index]}' final version: ${versions[index]}"
@@ -2937,10 +3311,14 @@ main() {
     printf '%-22s %-10s %s\n' '----' '------' '---------'
 
     for index in "${!tool_ids[@]}"; do
-      printf '%-22s %-10s %s\n' \
+      local path_directory="${directories[index]}"
+      if [[ "${path_applicable[index]}" == "false" ]]; then
+        path_directory="Python module: ${directories[index]}"
+      fi
+      printf '%-22s %-13s %s\n' \
         "${tool_ids[index]}" \
-        "$(path_verification_status "${statuses[index]}" "${directories[index]}")" \
-        "${directories[index]}"
+        "$(path_verification_status "${statuses[index]}" "${directories[index]}" "${path_applicable[index]}")" \
+        "${path_directory}"
     done
   fi
 

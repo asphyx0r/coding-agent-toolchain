@@ -1172,9 +1172,9 @@ function Test-ManifestLoadAndSchema {
     $canonicalManifest = Get-RepositoryText -RelativePath 'config/tools.yaml'
     $canonicalResult = Invoke-ManifestCase -Platform $Platform -ManifestContent $canonicalManifest -DryRun
     Test-ExitCode -Name "MANIFEST-001 ${Platform}: canonical manifest exits zero" -Result $canonicalResult -ExpectedExitCode 0
-    Test-ResultText -Name "MANIFEST-001 ${Platform}: canonical tool count" -Result $canonicalResult -ExpectedText 'Loaded 24 tool entries'
+    Test-ResultText -Name "MANIFEST-001 ${Platform}: canonical tool count" -Result $canonicalResult -ExpectedText 'Loaded 25 tool entries'
     Test-ResultText -Name "MANIFEST-001 ${Platform}: first tool appears" -Result $canonicalResult -ExpectedText "Checking tool 'yamllint'"
-    Test-ResultText -Name "MANIFEST-001 ${Platform}: last tool appears" -Result $canonicalResult -ExpectedText "Checking tool 'codespell'"
+    Test-ResultText -Name "MANIFEST-001 ${Platform}: last tool appears" -Result $canonicalResult -ExpectedText "Checking tool 'pyyaml'"
 
     $otherPlatform = if ($Platform -eq 'windows') { 'linux' } else { 'windows' }
     $validSha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -1238,6 +1238,59 @@ tools:
     $missingExecutableResult = Invoke-ManifestCase -Platform $Platform -ManifestContent $missingExecutable
     Test-NonzeroExitCode -Name "MANIFEST-005 ${Platform}: missing executable fails" -Result $missingExecutableResult
     Test-ResultText -Name "MANIFEST-005 ${Platform}: missing executable names tool" -Result $missingExecutableResult -ExpectedText "Tool 'sample-tool' must define an executable"
+
+    $otherPlatform = if ($Platform -eq 'windows') { 'linux' } else { 'windows' }
+    $validPythonModule = @"
+schema_version: 2
+tools:
+  - id: sample-library
+    module: sample_module
+    version_check: python_module
+    installers:
+      ${Platform}:
+        kind: python_user_library
+        package: SamplePackage
+      ${otherPlatform}:
+        kind: unavailable
+"@
+    $validPythonModuleResult = Invoke-ManifestCase `
+        -Platform $Platform `
+        -ManifestContent $validPythonModule `
+        -DryRun
+    Test-ExitCode `
+        -Name "MANIFEST-017 ${Platform}: python module schema exits zero" `
+        -Result $validPythonModuleResult `
+        -ExpectedExitCode 0
+
+    $missingModule = $validPythonModule -replace '    module: sample_module\r?\n', ''
+    $missingModuleResult = Invoke-ManifestCase -Platform $Platform -ManifestContent $missingModule
+    Test-NonzeroExitCode `
+        -Name "MANIFEST-018 ${Platform}: missing module fails" `
+        -Result $missingModuleResult
+    Test-ResultText `
+        -Name "MANIFEST-018 ${Platform}: missing module diagnostic" `
+        -Result $missingModuleResult `
+        -ExpectedText "must define a module for version_check 'python_module'"
+
+    $moduleWithExecutable = $validPythonModule -replace '    module: sample_module', "    executable: sample-library`n    module: sample_module"
+    $moduleWithExecutableResult = Invoke-ManifestCase -Platform $Platform -ManifestContent $moduleWithExecutable
+    Test-NonzeroExitCode `
+        -Name "MANIFEST-018 ${Platform}: module executable fails" `
+        -Result $moduleWithExecutableResult
+    Test-ResultText `
+        -Name "MANIFEST-018 ${Platform}: module executable diagnostic" `
+        -Result $moduleWithExecutableResult `
+        -ExpectedText "must not define an executable"
+
+    $invalidLibraryCheck = $validPythonModule -replace '    module: sample_module\r?\n    version_check: python_module', '    executable: sample-library'
+    $invalidLibraryCheckResult = Invoke-ManifestCase -Platform $Platform -ManifestContent $invalidLibraryCheck
+    Test-NonzeroExitCode `
+        -Name "MANIFEST-019 ${Platform}: library requires module check" `
+        -Result $invalidLibraryCheckResult
+    Test-ResultText `
+        -Name "MANIFEST-019 ${Platform}: library check diagnostic" `
+        -Result $invalidLibraryCheckResult `
+        -ExpectedText "must use version_check 'python_module'"
 
     $installerOutsidePlatform = @'
 schema_version: 1
@@ -3960,6 +4013,443 @@ function Test-PrefixPhysicalEscapeRejection {
     }
 }
 
+function Get-PythonUserLibraryManifestContent {
+    @'
+schema_version: 2
+tools:
+  - id: pyyaml
+    module: yaml
+    version_check: python_module
+    installers:
+      windows:
+        kind: python_user_library
+        package: PyYAML
+      linux:
+        kind: python_user_library
+        package: PyYAML
+'@
+}
+
+function Copy-TestEnvironment {
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Environment
+    )
+
+    $copy = @{}
+    foreach ($key in $Environment.Keys) {
+        $copy[$key] = $Environment[$key]
+    }
+
+    return $copy
+}
+
+function Initialize-PythonUserLibraryFixture {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('windows', 'linux')]
+        [string]$Platform
+    )
+
+    $layout = Initialize-IsolatedScriptLayout -ManifestContent (Get-PythonUserLibraryManifestContent)
+    $prefixPath = Initialize-TemporaryPrefixDirectory
+    $fakeBinDirectory = Join-Path -Path $prefixPath -ChildPath 'fake-python'
+    $userSitePath = Join-Path -Path $prefixPath -ChildPath 'python-user-site'
+    $installDirectory = Join-Path -Path $prefixPath -ChildPath 'coding-agent-toolchain\pyyaml'
+    $payloadPath = Join-Path -Path $installDirectory -ChildPath 'site-packages'
+    $pathFilePath = Join-Path -Path $userSitePath -ChildPath 'coding-agent-toolchain-pyyaml.pth'
+    $pipLogPath = Join-Path -Path $fakeBinDirectory -ChildPath 'pip-arguments.txt'
+    New-Item -ItemType Directory -Path $fakeBinDirectory | Out-Null
+
+    if ($Platform -eq 'windows') {
+        $fakePythonPath = Join-Path -Path $fakeBinDirectory -ChildPath 'python.cmd'
+        $fakePythonScript = Join-Path -Path $fakeBinDirectory -ChildPath 'fake-python.py'
+        $hostPython = Get-Command -Name python -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        [IO.File]::WriteAllText($fakePythonScript, @'
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+path_file = Path(os.environ["CAT_TEST_PYTHON_PTH"])
+payload = Path(os.environ["CAT_TEST_PYTHON_PAYLOAD"])
+managed_path_file = path_file.is_file() and path_file.read_bytes() == (
+    f"{payload}{os.linesep}".encode("utf-8")
+)
+exposed = os.environ.get("CAT_TEST_MODULE_PRESENT") == "1" or managed_path_file
+
+if args[:3] == ["-m", "pip", "--version"]:
+    print("pip 25.0")
+    raise SystemExit(0)
+
+if args[:3] == ["-m", "pip", "install"]:
+    Path(os.environ["CAT_TEST_PIP_LOG"]).write_text(" ".join(args), encoding="utf-8")
+    if os.environ.get("CAT_TEST_PIP_FAIL") == "1":
+        raise SystemExit(9)
+    target = Path(args[args.index("--target") + 1])
+    (target / "yaml").mkdir(parents=True)
+    (target / "yaml" / "__init__.py").write_text("__version__ = '6.0.3'\n", encoding="utf-8")
+    (target / "PyYAML-6.0.3.dist-info").mkdir()
+    (target / "PyYAML-6.0.3.dist-info" / "METADATA").write_text(
+        "Name: PyYAML\nVersion: 6.0.3\n",
+        encoding="utf-8",
+    )
+    raise SystemExit(0)
+
+if args[:1] == ["-c"]:
+    if len(args) >= 3 and args[2] == "yaml":
+        if os.environ.get("CAT_TEST_FINAL_IMPORT_FAIL") == "1" and path_file.is_file():
+            exposed = False
+        if not exposed:
+            raise SystemExit(1)
+        print("6.0.3" if len(args) >= 4 and args[3] == "PyYAML" else payload / "yaml")
+        raise SystemExit(0)
+    if os.environ.get("CAT_TEST_USER_SITE_DISABLED") == "1":
+        raise SystemExit(1)
+    print(os.environ["CAT_TEST_PYTHON_SITE"])
+    raise SystemExit(0)
+
+raise SystemExit(2)
+'@, [Text.UTF8Encoding]::new($false))
+        Set-Content -LiteralPath $fakePythonPath -Encoding ASCII -Value @(
+            '@echo off'
+            "@`"$($hostPython.Source)`" `"$fakePythonScript`" %*"
+        )
+        $pathEntries = @($fakeBinDirectory)
+        if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+            $pathEntries += Join-Path -Path $env:SystemRoot -ChildPath 'System32'
+            $pathEntries += $env:SystemRoot
+        }
+        $environment = @{
+            PATH = $pathEntries -join [IO.Path]::PathSeparator
+            CAT_TEST_PYTHON_SITE = $userSitePath
+            CAT_TEST_PYTHON_PTH = $pathFilePath
+            CAT_TEST_PYTHON_PAYLOAD = $payloadPath
+            CAT_TEST_PIP_LOG = $pipLogPath
+        }
+        $prefixArgument = $prefixPath
+        $payloadText = $payloadPath
+        $pathFileText = $pathFilePath
+        $pathNewLine = [Environment]::NewLine
+    } else {
+        $prefixArgument = ConvertTo-BashPath -Path $prefixPath
+        $fakeBinPath = ConvertTo-BashPath -Path $fakeBinDirectory
+        $linuxUserSitePath = "$prefixArgument/python-user-site"
+        $linuxInstallDirectory = "$prefixArgument/coding-agent-toolchain/pyyaml"
+        $linuxPayloadPath = "$linuxInstallDirectory/site-packages"
+        $linuxPathFilePath = "$linuxUserSitePath/coding-agent-toolchain-pyyaml.pth"
+        $linuxPipLogPath = "$fakeBinPath/pip-arguments.txt"
+        Write-LinuxExecutable -Path (Join-Path -Path $fakeBinDirectory -ChildPath 'python3') -Line @(
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            'if [[ "${1:-}" == "-m" && "${2:-}" == "pip" && "${3:-}" == "--version" ]]; then',
+            '  printf "pip 25.0\n"',
+            '  exit 0',
+            'fi',
+            'if [[ "${1:-}" == "-m" && "${2:-}" == "pip" && "${3:-}" == "install" ]]; then',
+            '  printf "%s" "$*" >"${CAT_TEST_PIP_LOG}"',
+            '  [[ "${CAT_TEST_PIP_FAIL:-0}" != "1" ]] || exit 9',
+            '  target=""',
+            '  while (($# > 0)); do',
+            '    if [[ "$1" == "--target" ]]; then target="$2"; break; fi',
+            '    shift',
+            '  done',
+            '  [[ -n "${target}" ]] || exit 2',
+            '  mkdir -p -- "${target}/yaml" "${target}/PyYAML-6.0.3.dist-info"',
+            '  printf "__version__ = ''6.0.3''\n" >"${target}/yaml/__init__.py"',
+            '  printf "Name: PyYAML\nVersion: 6.0.3\n" >"${target}/PyYAML-6.0.3.dist-info/METADATA"',
+            '  exit 0',
+            'fi',
+            'if [[ "${1:-}" == "-c" ]]; then',
+            '  if [[ "${3:-}" == "yaml" ]]; then',
+            '    exposed=0',
+            '    if [[ "${CAT_TEST_MODULE_PRESENT:-0}" == "1" ]]; then exposed=1; fi',
+            '    if [[ -f "${CAT_TEST_PYTHON_PTH}" ]] && cmp -s -- "${CAT_TEST_PYTHON_PTH}" <(printf "%s\n" "${CAT_TEST_PYTHON_PAYLOAD}"); then exposed=1; fi',
+            '    if [[ "${CAT_TEST_FINAL_IMPORT_FAIL:-0}" == "1" && -f "${CAT_TEST_PYTHON_PTH}" ]]; then exposed=0; fi',
+            '    ((exposed)) || exit 1',
+            '    if [[ "${4:-}" == "PyYAML" ]]; then printf "6.0.3\n"; else printf "%s/yaml\n" "${CAT_TEST_PYTHON_PAYLOAD}"; fi',
+            '    exit 0',
+            '  fi',
+            '  [[ "${CAT_TEST_USER_SITE_DISABLED:-0}" != "1" ]] || exit 1',
+            '  printf "%s\n" "${CAT_TEST_PYTHON_SITE}"',
+            '  exit 0',
+            'fi',
+            'exit 2'
+        )
+        $environment = @{
+            HOME = $prefixArgument
+            XDG_DATA_HOME = "$prefixArgument/xdg-data"
+            PATH = "${fakeBinPath}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            BASH_ENV = '/dev/null'
+            CAT_TEST_PYTHON_SITE = $linuxUserSitePath
+            CAT_TEST_PYTHON_PTH = $linuxPathFilePath
+            CAT_TEST_PYTHON_PAYLOAD = $linuxPayloadPath
+            CAT_TEST_PIP_LOG = $linuxPipLogPath
+        }
+        $payloadText = $linuxPayloadPath
+        $pathFileText = $linuxPathFilePath
+        $pathNewLine = "`n"
+    }
+
+    return [pscustomobject]@{
+        Platform = $Platform
+        Layout = $layout
+        PrefixArgument = $prefixArgument
+        InstallDirectory = $installDirectory
+        PayloadPath = $payloadPath
+        PayloadText = $payloadText
+        PathFilePath = $pathFilePath
+        PathFileText = $pathFileText
+        MetadataPath = Join-Path -Path $installDirectory -ChildPath '.coding-agent-toolchain-python-path'
+        MarkerPath = Join-Path -Path $installDirectory -ChildPath '.coding-agent-toolchain'
+        PipLogPath = $pipLogPath
+        Environment = $environment
+        NewLine = $pathNewLine
+    }
+}
+
+function Invoke-PythonUserLibraryFixture {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Fixture,
+
+        [hashtable]$Environment = $Fixture.Environment,
+
+        [switch]$Remove,
+
+        [switch]$DryRun
+    )
+
+    $configPath = Get-PlatformPathArgument -Platform $Fixture.Platform -Path $Fixture.Layout.ManifestPath
+    $arguments = @('--check-path', '-c', $configPath, '-p', $Fixture.PrefixArgument)
+    if ($Remove) {
+        $arguments = @('-r', '-c', $configPath, '-p', $Fixture.PrefixArgument)
+    } elseif ($DryRun) {
+        $arguments = @('-d') + $arguments
+    }
+
+    return Invoke-IsolatedToolScript `
+        -Platform $Fixture.Platform `
+        -Layout $Fixture.Layout `
+        -Arguments $arguments `
+        -Environment $Environment
+}
+
+function Test-PythonUserLibraryFailure {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('windows', 'linux')]
+        [string]$Platform,
+
+        [Parameter(Mandatory = $true)]
+        [string]$EnvironmentFlag,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedText
+    )
+
+    $fixture = Initialize-PythonUserLibraryFixture -Platform $Platform
+    $environment = Copy-TestEnvironment -Environment $fixture.Environment
+    $environment[$EnvironmentFlag] = '1'
+    $result = Invoke-PythonUserLibraryFixture -Fixture $fixture -Environment $environment
+    Test-NonzeroExitCode -Name "DISPATCH-019 ${Platform}: $EnvironmentFlag fails" -Result $result
+    Test-ResultText -Name "DISPATCH-019 ${Platform}: $EnvironmentFlag diagnostic" -Result $result -ExpectedText $ExpectedText
+    Test-CheckCondition `
+        -Name "DISPATCH-019 ${Platform}: $EnvironmentFlag leaves no payload" `
+        -Condition (-not (Test-Path -LiteralPath $fixture.InstallDirectory)) `
+        -FailureDetail 'Failed Python library installation left a managed payload.'
+    Test-CheckCondition `
+        -Name "DISPATCH-019 ${Platform}: $EnvironmentFlag leaves no path file" `
+        -Condition (-not (Test-Path -LiteralPath $fixture.PathFilePath)) `
+        -FailureDetail 'Failed Python library installation left a .pth file.'
+}
+
+function Test-PythonUserLibraryFlow {
+    param(
+        [ValidateSet('windows', 'linux')]
+        [string[]]$Platforms = @('windows', 'linux')
+    )
+
+    foreach ($platform in $Platforms) {
+        $fixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        $dryRunResult = Invoke-PythonUserLibraryFixture -Fixture $fixture -DryRun
+        Test-ExitCode -Name "DISPATCH-019 ${platform}: dry-run exits zero" -Result $dryRunResult -ExpectedExitCode 0
+        Test-ResultText -Name "DISPATCH-019 ${platform}: dry-run import" -Result $dryRunResult -ExpectedText "Python module 'yaml'"
+        Test-ResultText -Name "PATH-020 ${platform}: module path not applicable" -Result $dryRunResult -ExpectedText 'NotApplicable'
+        Test-ResultText -Name "PATH-020 ${platform}: module path indication" -Result $dryRunResult -ExpectedText 'Python module:'
+        Test-CheckCondition `
+            -Name "DISPATCH-019 ${platform}: dry-run writes no payload" `
+            -Condition (-not (Test-Path -LiteralPath $fixture.InstallDirectory)) `
+            -FailureDetail 'Dry-run created a Python library payload.'
+
+        $presentEnvironment = Copy-TestEnvironment -Environment $fixture.Environment
+        $presentEnvironment['CAT_TEST_MODULE_PRESENT'] = '1'
+        $presentResult = Invoke-PythonUserLibraryFixture -Fixture $fixture -Environment $presentEnvironment
+        Test-ExitCode -Name "INSTALL-011 ${platform}: preexisting module exits zero" -Result $presentResult -ExpectedExitCode 0
+        Test-ResultText -Name "INSTALL-011 ${platform}: preexisting module is present" -Result $presentResult -ExpectedText 'Present'
+        Test-CheckCondition `
+            -Name "INSTALL-011 ${platform}: preexisting module is not owned" `
+            -Condition (-not (Test-Path -LiteralPath $fixture.InstallDirectory) -and
+                -not (Test-Path -LiteralPath $fixture.PathFilePath) -and
+                -not (Test-Path -LiteralPath $fixture.PipLogPath)) `
+            -FailureDetail 'Preexisting PyYAML caused installation or ownership files.'
+
+        $installResult = Invoke-PythonUserLibraryFixture -Fixture $fixture
+        Test-ExitCode -Name "DISPATCH-019 ${platform}: install exits zero" -Result $installResult -ExpectedExitCode 0
+        Test-ResultText -Name "INSTALL-012 ${platform}: absent module is installed" -Result $installResult -ExpectedText 'Installed'
+        Test-ResultText -Name "INSTALL-012 ${platform}: distribution version reported" -Result $installResult -ExpectedText '6.0.3'
+        $expectedPipArguments = "-m pip install --quiet --target $($fixture.PayloadText) PyYAML"
+        Test-CheckCondition `
+            -Name "DISPATCH-019 ${platform}: exact pip arguments" `
+            -Condition ((Get-Content -LiteralPath $fixture.PipLogPath -Raw) -eq $expectedPipArguments) `
+            -FailureDetail "Expected '$expectedPipArguments'."
+        Test-CheckCondition `
+            -Name "INSTALL-012 ${platform}: path file content" `
+            -Condition ([IO.File]::ReadAllText($fixture.PathFilePath) -eq "$($fixture.PayloadText)$($fixture.NewLine)") `
+            -FailureDetail 'Managed .pth content is not the exact payload path.'
+        Test-CheckCondition `
+            -Name "INSTALL-012 ${platform}: path metadata content" `
+            -Condition ([IO.File]::ReadAllText($fixture.MetadataPath) -eq "$($fixture.PathFileText)$($fixture.NewLine)") `
+            -FailureDetail 'Managed Python path metadata is incorrect.'
+        Test-CheckCondition `
+            -Name "INSTALL-012 ${platform}: marker exists" `
+            -Condition (Test-Path -LiteralPath $fixture.MarkerPath -PathType Leaf) `
+            -FailureDetail 'Python library marker was not written.'
+
+        $pipArgumentsBeforeSecondRun = Get-Content -LiteralPath $fixture.PipLogPath -Raw
+        $secondResult = Invoke-PythonUserLibraryFixture -Fixture $fixture
+        Test-ExitCode -Name "INSTALL-013 ${platform}: second run exits zero" -Result $secondResult -ExpectedExitCode 0
+        Test-ResultText -Name "INSTALL-013 ${platform}: second run is present" -Result $secondResult -ExpectedText 'Present'
+        Test-CheckCondition `
+            -Name "INSTALL-013 ${platform}: second run does not call pip" `
+            -Condition ((Get-Content -LiteralPath $fixture.PipLogPath -Raw) -eq $pipArgumentsBeforeSecondRun) `
+            -FailureDetail 'Idempotent run called pip again.'
+
+        $changedSiteEnvironment = Copy-TestEnvironment -Environment $fixture.Environment
+        $changedSiteEnvironment['CAT_TEST_PYTHON_SITE'] = if ($platform -eq 'windows') {
+            Join-Path -Path (Split-Path -Parent $fixture.PathFilePath) -ChildPath 'changed-site'
+        } else {
+            "$($fixture.PrefixArgument)/changed-site"
+        }
+        $removeResult = Invoke-PythonUserLibraryFixture -Fixture $fixture -Environment $changedSiteEnvironment -Remove
+        Test-ExitCode -Name "REMOVE-016 ${platform}: changed site removal exits zero" -Result $removeResult -ExpectedExitCode 0
+        Test-ResultText -Name "REMOVE-016 ${platform}: changed site removal status" -Result $removeResult -ExpectedText 'Removed'
+        Test-CheckCondition `
+            -Name "REMOVE-016 ${platform}: payload and original path file removed" `
+            -Condition (-not (Test-Path -LiteralPath $fixture.InstallDirectory) -and
+                -not (Test-Path -LiteralPath $fixture.PathFilePath)) `
+            -FailureDetail 'Removal did not use recorded .pth metadata.'
+
+        $conflictFixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        New-Item -ItemType Directory -Path (Split-Path -Parent $conflictFixture.PathFilePath) -Force | Out-Null
+        [IO.File]::WriteAllText($conflictFixture.PathFilePath, "unmanaged$($conflictFixture.NewLine)")
+        $conflictResult = Invoke-PythonUserLibraryFixture -Fixture $conflictFixture
+        Test-NonzeroExitCode -Name "INSTALL-014 ${platform}: conflicting path file fails" -Result $conflictResult
+        Test-ResultText -Name "INSTALL-014 ${platform}: conflicting path diagnostic" -Result $conflictResult -ExpectedText 'already exists and is not managed'
+        Test-CheckCondition `
+            -Name "INSTALL-014 ${platform}: conflict remains untouched" `
+            -Condition ([IO.File]::ReadAllText($conflictFixture.PathFilePath) -eq "unmanaged$($conflictFixture.NewLine)" -and
+                -not (Test-Path -LiteralPath $conflictFixture.InstallDirectory)) `
+            -FailureDetail 'Conflicting .pth was overwritten or a payload was created.'
+
+        Test-PythonUserLibraryFailure `
+            -Platform $platform `
+            -EnvironmentFlag 'CAT_TEST_USER_SITE_DISABLED' `
+            -ExpectedText 'Python user site'
+
+        $outsideFixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        $outsideEnvironment = Copy-TestEnvironment -Environment $outsideFixture.Environment
+        $outsideEnvironment['CAT_TEST_PYTHON_SITE'] = if ($platform -eq 'windows') {
+            Join-Path -Path $env:SystemRoot -ChildPath 'cat-test-python-site'
+        } else {
+            "$($outsideFixture.PrefixArgument)-outside/python-user-site"
+        }
+        $outsideResult = Invoke-PythonUserLibraryFixture `
+            -Fixture $outsideFixture `
+            -Environment $outsideEnvironment
+        Test-NonzeroExitCode `
+            -Name "INSTALL-014 ${platform}: outside-profile user site fails" `
+            -Result $outsideResult
+        Test-ResultText `
+            -Name "INSTALL-014 ${platform}: outside-profile diagnostic" `
+            -Result $outsideResult `
+            -ExpectedText 'outside'
+        Test-CheckCondition `
+            -Name "INSTALL-014 ${platform}: outside-profile site leaves no residue" `
+            -Condition (-not (Test-Path -LiteralPath $outsideFixture.InstallDirectory) -and
+                -not (Test-Path -LiteralPath $outsideFixture.PathFilePath)) `
+            -FailureDetail 'Outside-profile user site left a payload or .pth file.'
+
+        $inaccessibleFixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        $inaccessibleEnvironment = Copy-TestEnvironment -Environment $inaccessibleFixture.Environment
+        $fixturePrefixPath = Split-Path -Parent (Split-Path -Parent $inaccessibleFixture.PipLogPath)
+        $blockedParentPath = Join-Path -Path $fixturePrefixPath -ChildPath 'blocked-user-site'
+        Set-Content -LiteralPath $blockedParentPath -Value 'not a directory' -Encoding ASCII
+        $inaccessibleEnvironment['CAT_TEST_PYTHON_SITE'] = if ($platform -eq 'windows') {
+            Join-Path -Path $blockedParentPath -ChildPath 'site-packages'
+        } else {
+            "$($inaccessibleFixture.PrefixArgument)/blocked-user-site/site-packages"
+        }
+        $inaccessibleResult = Invoke-PythonUserLibraryFixture `
+            -Fixture $inaccessibleFixture `
+            -Environment $inaccessibleEnvironment
+        Test-NonzeroExitCode `
+            -Name "INSTALL-014 ${platform}: inaccessible user site fails" `
+            -Result $inaccessibleResult
+        Test-ResultText `
+            -Name "INSTALL-014 ${platform}: inaccessible user site status" `
+            -Result $inaccessibleResult `
+            -ExpectedText 'Failed'
+        Test-CheckCondition `
+            -Name "INSTALL-014 ${platform}: inaccessible site leaves no residue" `
+            -Condition (-not (Test-Path -LiteralPath $inaccessibleFixture.InstallDirectory) -and
+                -not (Test-Path -LiteralPath $inaccessibleFixture.PathFilePath)) `
+            -FailureDetail 'Inaccessible user site left a payload or .pth file.'
+
+        $pipFailureText = if ($platform -eq 'windows') { 'Command failed' } else { 'Installation failed' }
+        Test-PythonUserLibraryFailure `
+            -Platform $platform `
+            -EnvironmentFlag 'CAT_TEST_PIP_FAIL' `
+            -ExpectedText $pipFailureText
+        Test-PythonUserLibraryFailure `
+            -Platform $platform `
+            -EnvironmentFlag 'CAT_TEST_FINAL_IMPORT_FAIL' `
+            -ExpectedText 'final verification'
+
+        $tamperFixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        $tamperInstallResult = Invoke-PythonUserLibraryFixture -Fixture $tamperFixture
+        Test-ExitCode -Name "REMOVE-017 ${platform}: tamper setup exits zero" -Result $tamperInstallResult -ExpectedExitCode 0
+        [IO.File]::WriteAllText($tamperFixture.PathFilePath, "tampered$($tamperFixture.NewLine)")
+        $tamperRemoveResult = Invoke-PythonUserLibraryFixture -Fixture $tamperFixture -Remove
+        Test-NonzeroExitCode -Name "REMOVE-017 ${platform}: tampered path file removal fails" -Result $tamperRemoveResult
+        Test-ResultText -Name "REMOVE-017 ${platform}: tampered path diagnostic" -Result $tamperRemoveResult -ExpectedText 'content does not match'
+        Test-CheckCondition `
+            -Name "REMOVE-017 ${platform}: tampered files remain" `
+            -Condition (Test-Path -LiteralPath $tamperFixture.InstallDirectory) `
+            -FailureDetail 'Removal deleted a payload without valid ownership proof.'
+
+        $missingPathFixture = Initialize-PythonUserLibraryFixture -Platform $platform
+        $missingPathInstallResult = Invoke-PythonUserLibraryFixture -Fixture $missingPathFixture
+        Test-ExitCode `
+            -Name "REMOVE-017 ${platform}: missing path setup exits zero" `
+            -Result $missingPathInstallResult `
+            -ExpectedExitCode 0
+        Remove-Item -LiteralPath $missingPathFixture.PathFilePath -Force
+        $missingPathRemoveResult = Invoke-PythonUserLibraryFixture -Fixture $missingPathFixture -Remove
+        Test-NonzeroExitCode `
+            -Name "REMOVE-017 ${platform}: missing path file removal fails" `
+            -Result $missingPathRemoveResult
+        Test-ResultText `
+            -Name "REMOVE-017 ${platform}: missing path diagnostic" `
+            -Result $missingPathRemoveResult `
+            -ExpectedText 'path file is missing'
+        Test-CheckCondition `
+            -Name "REMOVE-017 ${platform}: missing path payload remains" `
+            -Condition (Test-Path -LiteralPath $missingPathFixture.InstallDirectory) `
+            -FailureDetail 'Removal deleted a payload whose path file was missing.'
+    }
+}
+
 function Test-DirectDispatchAndInstall {
     Test-InstallNoopFlow
     Test-DispatchUnsupportedKind
@@ -3978,6 +4468,7 @@ function Test-DirectDispatchAndInstall {
     Test-LinuxSourceMakeInstallFlow
     Test-LinuxSourceMakeFallbackFlow
     Test-LinuxAppImageInstallFlow
+    Test-PythonUserLibraryFlow
 }
 
 function Get-DirectBinaryManifestContent {
@@ -4655,6 +5146,7 @@ function Get-ExpectedInstallerCoverageId {
         'portable_archive' = @('DISPATCH-011')
         'powershell_gallery' = @('DISPATCH-005')
         'python_user' = @('DISPATCH-002')
+        'python_user_library' = @('DISPATCH-019')
         'source_make' = @('DISPATCH-014')
         'unavailable' = @('MANIFEST-009', 'INSTALL-007')
         'uv_tool' = @('DISPATCH-003')

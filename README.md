@@ -2,8 +2,9 @@
 
 Coding Agent Toolchain installs user-scoped validation tools for agent-assisted
 software development on Windows and Linux. It reads a declarative YAML manifest,
-checks whether each target program is available, installs missing tools with
-approved installer types, and reports the exact versions found after execution.
+checks whether each target program or Python module is available, installs
+missing tools with approved installer types, and reports the exact versions
+found after execution.
 
 ## Prerequisites
 
@@ -92,15 +93,19 @@ The default managed payload root is:
 | Tool payloads | `%LOCALAPPDATA%\CodingAgentToolchain\<tool>\` |
 | Tool commands inside payloads | `<tool>\bin\<command>` or `<tool>\Scripts\<command>` |
 | Commands on `PATH` | `%LOCALAPPDATA%\CodingAgentToolchain\bin\<command>.cmd` shims |
+| Python library payload | `<tool>\site-packages\` |
+| Python library exposure | Selected Python user site `\coding-agent-toolchain-<tool>.pth` |
 | Installation marker | `<tool>\.coding-agent-toolchain` |
 | Managed npm prefix | `%LOCALAPPDATA%\CodingAgentToolchain\<tool>\` |
 | Managed Chocolatey root | `%LOCALAPPDATA%\CodingAgentToolchain\chocolatey\` |
 
-This keeps downloaded binaries, npm packages, Python virtual environments, and
-other tool payloads isolated by tool name. The shared `bin` directory contains
-only command shims created by Coding Agent Toolchain, so removal mode can delete
-marked per-tool payload directories and their matching command shims without
-emptying or removing the shared command directory.
+This keeps downloaded binaries, npm packages, Python virtual environments,
+Python library targets, and other tool payloads isolated by tool name. Python
+libraries use a managed `.pth` file in the selected Python user site and do not
+publish a command shim. The shared `bin` directory contains only command shims
+created by Coding Agent Toolchain, so removal mode can delete marked per-tool
+payload directories and their matching command shims without emptying or
+removing the shared command directory.
 
 Passing `--prefix <directory>` changes the root used for these defaults to
 `<directory>\coding-agent-toolchain\`. For example, tool payloads then use
@@ -131,6 +136,8 @@ preserve the user-scoped installation boundary.
 | Tool payloads | `${XDG_DATA_HOME:-$HOME/.local/share}/coding-agent-toolchain/tools/linux-<machine>/<tool>/` |
 | Tool commands inside payloads | `<tool>/bin/<command>` |
 | Commands on `PATH` | `$HOME/.local/bin/<command>` symlinks |
+| Python library payload | `<tool>/site-packages/` |
+| Python library exposure | Selected Python user site `/coding-agent-toolchain-<tool>.pth` |
 | Installation marker | `<tool>/.coding-agent-toolchain` |
 | Managed Node.js runtime | `coding-agent-toolchain/tools/linux-<machine>/node/` |
 | Managed micromamba runtime | `coding-agent-toolchain/tools/linux-<machine>/micromamba/` |
@@ -164,11 +171,12 @@ Passing `--prefix <directory>` changes the root used for these defaults to
   ImageMagick, Ghostscript, `shellcheck`, `sqlfluff`, `pre-commit`, Gitleaks,
   `betterleaks`, GitHub CLI, `tsx`, `local-action`, GitHub Actions Runner,
   `actionlint`, `ruff`, `editorconfig-checker`, PSScriptAnalyzer, `bats-core`,
-  Pester, and `codespell`.
+  Pester, `codespell`, and PyYAML (`import yaml`).
 - Supports declarative installer kinds for `winget`, `npm`, Chocolatey,
-  `brew`, `pip`, PowerShell Gallery modules, conda-forge packages through
-  user-scoped micromamba, direct binaries, portable archives, extracted
-  AppImages, GitHub release assets, and user-prefix source builds.
+  `brew`, `pip`, isolated Python user libraries, PowerShell Gallery modules,
+  conda-forge packages through user-scoped micromamba, direct binaries,
+  portable archives, extracted AppImages, GitHub release assets, and
+  user-prefix source builds.
 - Supports a custom user-scoped installation prefix for missing tools.
 - Keeps installation state under the current user profile, or the Linux XDG
   data root when configured, and updates only the current user's `PATH`.
@@ -180,8 +188,9 @@ Passing `--prefix <directory>` changes the root used for these defaults to
 - Prints visible progress for each major action, with detailed traces when
   verbose output is enabled. Log prefixes use padded log4j-style levels such
   as `[INFO ]`, `[WARN ]`, `[ERROR]`, and `[DEBUG]`.
-- Runs each configured version command, or an availability check for tools
-  without a safe version command, and prints the detected value in the final
+- Runs each configured version command, an availability check for tools without
+  a safe version command, or a Python import and distribution-version check for
+  `version_check: python_module`, then prints the detected value in the final
   summary.
 - Optionally verifies resolved tool directories in the current user's `PATH`.
 - Reports missing tools, failed installations, and failed verification checks.
@@ -213,6 +222,13 @@ these conditions are true:
   XDG data root;
 - the directory contains the `.coding-agent-toolchain` marker;
 - the directory can be identified as a Coding Agent Toolchain installation.
+
+For a managed Python library, removal additionally validates the marker format,
+the recorded `.pth` path, its exact managed file name, its location inside the
+user profile, and its exact payload content. The `.pth` file is removed before
+the payload. Coding Agent Toolchain never calls `pip uninstall`, never removes a
+preexisting PyYAML installation, and refuses removal when ownership metadata or
+`.pth` content is inconsistent.
 
 Directories without this marker are never emptied or removed. When a directory
 is skipped, the removal summary reports the reason in the `Version` column.
@@ -247,6 +263,7 @@ download URL.
 - `bats-core`: [bats-core project](https://github.com/bats-core/bats-core)
 - Pester: [Pester project](https://github.com/pester/Pester)
 - `codespell`: [codespell project](https://github.com/codespell-project/codespell)
+- PyYAML: [PyYAML project](https://github.com/yaml/pyyaml)
 
 ## Configuration
 
@@ -260,10 +277,11 @@ The manifest schema is intentionally small:
   schema `2` for artifact checksum enforcement while schema `1` remains
   accepted for compatible custom manifests.
 - `tools` is an ordered list of tool definitions.
-- each tool in the canonical manifest defines `id`, `executable`, and
-  `installers`.
+- each command-line tool defines `id`, `executable`, and `installers`. A tool
+  with `version_check: python_module` defines `module` instead of `executable`.
 - `version_check` defaults to `command`. Set it to `command_available` for
-  tools that should be verified by executable availability only.
+  tools that should be verified by executable availability only, or to
+  `python_module` for an import plus distribution-version check.
 - `version_args` defines the executable arguments used for version checks when
   the installer does not have a dedicated version lookup.
 - `installers` can define `windows` and `linux` blocks. Each platform block
@@ -272,7 +290,8 @@ The manifest schema is intentionally small:
   platform script.
 
 Supported installer kinds are `winget`, `npm_global`, `chocolatey`, `brew`,
-`pip`, `python_user`, `uv_tool`, `powershell_gallery`, `conda_forge`,
+`pip`, `python_user`, `python_user_library`, `uv_tool`,
+`powershell_gallery`, `conda_forge`,
 `direct_binary`, `portable_archive`, `appimage_extract`,
 `github_release_asset`, `direct_installer`, and `source_make`.
 
@@ -290,8 +309,8 @@ and before extraction, execution, or publication.
 Package-manager installers and Linux bootstrap runtimes still resolve upstream
 package channels. Treat those package managers and runtimes as trusted inputs
 when running the installers; the direct artifact downloads controlled by the
-canonical manifest are checksum verified. For `pip`, `npm_global`,
-`powershell_gallery`, `conda_forge`, `linux_node_runtime`, and
+canonical manifest are checksum verified. For `pip`, `python_user_library`,
+`npm_global`, `powershell_gallery`, `conda_forge`, `linux_node_runtime`, and
 `linux_micromamba_runtime`, that `trusted_upstream` boundary is deliberately
 floating: future installs can resolve newer package-manager or bootstrap
 runtime content without a repository change. Review those package names,
@@ -302,8 +321,11 @@ manifest.
 
 Each installed program is checked with its configured version command, or by
 executable availability when `version_check: command_available` is set. The
-final output includes a summary of all tools and the detected version or
-availability value for each program.
+PyYAML library is checked by importing `yaml` and resolving the `PyYAML`
+distribution version with the selected Python. `--check-path` reports
+`NotApplicable` and `Python module` for this entry because no command is placed
+on `PATH`. The final output includes a summary of all tools and the detected
+version or availability value for each item.
 
 For repository changes, run the documentation and manifest checks before
 committing:

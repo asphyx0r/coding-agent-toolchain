@@ -317,13 +317,25 @@ function Invoke-DryRunTool {
         [object]$Installer
     )
 
-    $executable = Get-ToolExecutable -Tool $Tool -Installer $Installer
-    $verificationMethod = if ($Tool['VersionCheck'] -eq 'command_available') {
-        'executable availability'
+    if ($Tool['VersionCheck'] -eq 'python_module') {
+        $module = $Tool['Module']
+        $verificationMethod = "Python import for module '$module'"
+        Write-Step "Dry-run: would check Python module '$module' for tool '$($Tool['Id'])'."
+        $sitePackagesPath = Get-PythonLibrarySitePackagesPath -Tool $Tool -Installer $Installer
+        Write-Step "Dry-run: would manage Python library payload '$sitePackagesPath'."
+        Write-Step (
+            "Dry-run: would expose the payload through " +
+            "'<selected Python user site>\coding-agent-toolchain-$($Tool['Id']).pth'."
+        )
     } else {
-        'its configured version command'
+        $executable = Get-ToolExecutable -Tool $Tool -Installer $Installer
+        $verificationMethod = if ($Tool['VersionCheck'] -eq 'command_available') {
+            'executable availability'
+        } else {
+            'its configured version command'
+        }
+        Write-Step "Dry-run: would check executable '$executable' for tool '$($Tool['Id'])'."
     }
-    Write-Step "Dry-run: would check executable '$executable' for tool '$($Tool['Id'])'."
     Write-Step "Dry-run: would install '$($Tool['Id'])' if required using '$($Installer['kind'])'."
     Write-Step "Dry-run: would verify '$($Tool['Id'])' with $verificationMethod."
     Write-Step 'Dry-run: would write an installation marker after a successful install.'
@@ -390,6 +402,7 @@ function Initialize-ToolEntry {
     return [ordered]@{
         Id = $Id
         Executable = $null
+        Module = $null
         VersionCheck = 'command'
         VersionArgs = [System.Collections.Generic.List[string]]::new()
         Installers = [ordered]@{}
@@ -519,6 +532,11 @@ function Read-ToolManifest {
             continue
         }
 
+        if ($line -match '^    module:\s*(.+)$') {
+            $currentTool['Module'] = ConvertFrom-ManifestValue -Value $matches[1]
+            continue
+        }
+
         if ($line -match '^    version_check:\s*(.+)$') {
             $currentTool['VersionCheck'] = ConvertFrom-ManifestValue -Value $matches[1]
             continue
@@ -582,12 +600,27 @@ function Read-ToolManifest {
             throw 'Every tool entry must define an id.'
         }
 
-        if ([string]::IsNullOrWhiteSpace($tool['Executable'])) {
+        if ($tool['VersionCheck'] -notin @('command', 'command_available', 'python_module')) {
+            throw "Tool '$($tool['Id'])' defines unsupported version_check '$($tool['VersionCheck'])'."
+        }
+
+        if ($tool['VersionCheck'] -eq 'python_module') {
+            if ([string]::IsNullOrWhiteSpace($tool['Module'])) {
+                throw "Tool '$($tool['Id'])' must define a module for version_check 'python_module'."
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($tool['Executable'])) {
+                throw "Tool '$($tool['Id'])' must not define an executable for version_check 'python_module'."
+            }
+        } elseif ([string]::IsNullOrWhiteSpace($tool['Executable'])) {
             throw "Tool '$($tool['Id'])' must define an executable."
         }
 
-        if ($tool['VersionCheck'] -notin @('command', 'command_available')) {
-            throw "Tool '$($tool['Id'])' defines unsupported version_check '$($tool['VersionCheck'])'."
+        foreach ($platformInstaller in $tool['Installers'].GetEnumerator()) {
+            if ($platformInstaller.Value['kind'] -eq 'python_user_library' -and
+                $tool['VersionCheck'] -ne 'python_module') {
+                throw "Tool '$($tool['Id'])' must use version_check 'python_module' with python_user_library."
+            }
         }
 
         if ($schemaVersion -eq '2') {
@@ -922,7 +955,7 @@ function Get-InstallMarkerDirectory {
     )
 
     switch ($Installer['kind']) {
-        { $_ -in @('portable_archive', 'direct_installer') } {
+        { $_ -in @('portable_archive', 'direct_installer', 'python_user_library') } {
             return Get-InstallDirectory -Tool $Tool -Installer $Installer
         }
         'npm_global' {
@@ -1493,6 +1526,359 @@ function Get-PythonUserScriptsPath {
     return $scriptsPath
 }
 
+function Get-PythonLibrarySitePackagesPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer
+    )
+
+    return Join-Path -Path (Get-InstallDirectory -Tool $Tool -Installer $Installer) -ChildPath 'site-packages'
+}
+
+function Get-PythonLibraryPathMetadataPath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer
+    )
+
+    return Join-Path -Path (Get-InstallDirectory -Tool $Tool -Installer $Installer) `
+        -ChildPath '.coding-agent-toolchain-python-path'
+}
+
+function Get-PythonLibraryPathFileName {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool
+    )
+
+    return "coding-agent-toolchain-$($Tool['Id']).pth"
+}
+
+function Test-PathInsideDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Directory
+    )
+
+    $trimChars = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $normalizedPath = [IO.Path]::GetFullPath($Path).TrimEnd($trimChars)
+    $normalizedDirectory = [IO.Path]::GetFullPath($Directory).TrimEnd($trimChars)
+    if ([string]::Equals($normalizedPath, $normalizedDirectory, [StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+
+    return $normalizedPath.StartsWith(
+        "$normalizedDirectory$([IO.Path]::DirectorySeparatorChar)",
+        [StringComparison]::OrdinalIgnoreCase
+    )
+}
+
+function Get-SafePythonUserSitePath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$PythonCommand
+    )
+
+    $pythonCode = @(
+        'import site, sys'
+        'path = site.getusersitepackages()'
+        'print(path) if site.ENABLE_USER_SITE is True else sys.exit(''Python user site is disabled.'')'
+    ) -join '; '
+    $userSitePath = (Invoke-PythonCommand -PythonCommand $PythonCommand -Arguments @('-c', $pythonCode)).Trim()
+    if ([string]::IsNullOrWhiteSpace($userSitePath) -or
+        $userSitePath -match '[\r\n]' -or
+        -not [IO.Path]::IsPathRooted($userSitePath)) {
+        throw 'Python user site path is invalid.'
+    }
+
+    $fullUserSitePath = [IO.Path]::GetFullPath($userSitePath)
+    $profileRoot = Resolve-PhysicalDirectory `
+        -Path (Get-UserProfileRoot) `
+        -MissingMessage 'Python user site requires a valid current user profile directory.'
+    if (-not (Test-PathInsideDirectory -Path $fullUserSitePath -Directory $profileRoot)) {
+        throw 'Python user site is outside the current user profile.'
+    }
+
+    $existingAncestor = $fullUserSitePath
+    while (-not (Test-Path -LiteralPath $existingAncestor -PathType Container)) {
+        $parent = Split-Path -Path $existingAncestor -Parent
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $existingAncestor) {
+            throw 'Python user site path is inaccessible.'
+        }
+
+        $existingAncestor = $parent
+    }
+
+    $physicalAncestor = Resolve-PhysicalDirectory `
+        -Path $existingAncestor `
+        -MissingMessage 'Python user site path is inaccessible.'
+    if (-not (Test-PathInsideDirectory -Path $physicalAncestor -Directory $profileRoot) -and
+        -not [string]::Equals($physicalAncestor, $profileRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Python user site resolves outside the current user profile.'
+    }
+
+    return $fullUserSitePath
+}
+
+function Get-PythonModuleVersion {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer
+    )
+
+    $pythonCommand = Get-PythonCommand
+    $package = Get-RequiredInstallerValue -Installer $Installer -Name 'package' -ToolId $Tool['Id']
+    $pythonCode = @(
+        'import importlib, importlib.metadata, sys'
+        'importlib.import_module(sys.argv[1])'
+        'print(importlib.metadata.version(sys.argv[2]))'
+    ) -join '; '
+    return (Invoke-PythonCommand -PythonCommand $pythonCommand -Arguments @(
+            '-c',
+            $pythonCode,
+            $Tool['Module'],
+            $package
+        )).Trim()
+}
+
+function Get-PythonModuleDirectory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool
+    )
+
+    $pythonCommand = Get-PythonCommand
+    $pythonCode = @(
+        'import importlib, os, sys'
+        'module = importlib.import_module(sys.argv[1])'
+        'print(os.path.dirname(os.path.abspath(module.__file__)))'
+    ) -join '; '
+    $moduleDirectory = (Invoke-PythonCommand -PythonCommand $pythonCommand -Arguments @(
+            '-c',
+            $pythonCode,
+            $Tool['Module']
+        )).Trim()
+    if ([string]::IsNullOrWhiteSpace($moduleDirectory)) {
+        throw "Python module '$($Tool['Module'])' directory could not be resolved."
+    }
+
+    return Format-DirectoryPath -Directory $moduleDirectory
+}
+
+function Remove-ManagedPythonLibraryExposure {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ManagedDirectory
+    )
+
+    $metadataPath = Get-PythonLibraryPathMetadataPath -Tool $Tool -Installer $Installer
+    $markerPath = Join-Path -Path $ManagedDirectory -ChildPath '.coding-agent-toolchain'
+    $markerItem = Get-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $markerItem -or $markerItem.PSIsContainer -or
+        ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Installation marker is invalid; removal skipped.'
+    }
+
+    $markerContent = [IO.File]::ReadAllText($markerPath).TrimEnd("`r", "`n")
+    if ($markerContent -notmatch '^Installed by coding-agent-toolchain \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(.+\)$') {
+        throw 'Installation marker is invalid; removal skipped.'
+    }
+
+    if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+        throw 'Managed Python path metadata is missing; removal skipped.'
+    }
+
+    $pathFilePath = [IO.File]::ReadAllText($metadataPath).TrimEnd("`r", "`n")
+    $expectedName = Get-PythonLibraryPathFileName -Tool $Tool
+    if ([string]::IsNullOrWhiteSpace($pathFilePath) -or
+        $pathFilePath -match '[\r\n]' -or
+        -not [IO.Path]::IsPathRooted($pathFilePath) -or
+        -not [string]::Equals((Split-Path -Leaf $pathFilePath), $expectedName, [StringComparison]::Ordinal)) {
+        throw 'Managed Python path metadata is invalid; removal skipped.'
+    }
+
+    $profileRoot = Resolve-PhysicalDirectory `
+        -Path (Get-UserProfileRoot) `
+        -MissingMessage '--remove requires a valid current user profile directory.'
+    if (-not (Test-PathInsideDirectory -Path $pathFilePath -Directory $profileRoot)) {
+        throw 'Managed Python path file is outside the current user profile; removal skipped.'
+    }
+
+    $pathFileItem = Get-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $pathFileItem) {
+        throw 'Managed Python path file is missing; removal skipped.'
+    }
+
+    if ($pathFileItem.PSIsContainer -or
+        ($pathFileItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Managed Python path location is not a file; removal skipped.'
+    }
+
+    $physicalPathFileDirectory = Resolve-PhysicalDirectory `
+        -Path (Split-Path -Parent $pathFilePath) `
+        -MissingMessage 'Managed Python path file directory is inaccessible; removal skipped.'
+    if (-not (Test-PathInsideDirectory -Path $physicalPathFileDirectory -Directory $profileRoot)) {
+        throw 'Managed Python path file resolves outside the current user profile; removal skipped.'
+    }
+
+    $expectedPayload = Join-Path -Path $ManagedDirectory -ChildPath 'site-packages'
+    $expectedContent = "$expectedPayload$([Environment]::NewLine)"
+    if (-not [string]::Equals([IO.File]::ReadAllText($pathFilePath), $expectedContent, [StringComparison]::Ordinal)) {
+        throw 'Managed Python path file content does not match the recorded payload; removal skipped.'
+    }
+
+    if ($PSCmdlet.ShouldProcess($pathFilePath, 'Remove managed Python path file')) {
+        Remove-Item -LiteralPath $pathFilePath -Force -ErrorAction Stop
+    }
+}
+
+function Undo-PythonUserLibraryInstall {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer
+    )
+
+    $installDirectory = Get-InstallDirectory -Tool $Tool -Installer $Installer
+    if (-not (Test-Path -LiteralPath $installDirectory -PathType Container)) {
+        return
+    }
+
+    $metadataPath = Get-PythonLibraryPathMetadataPath -Tool $Tool -Installer $Installer
+    if (Test-Path -LiteralPath $metadataPath -PathType Leaf) {
+        $pathFilePath = [IO.File]::ReadAllText($metadataPath).TrimEnd("`r", "`n")
+        $pathFileItem = Get-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue
+        $expectedName = Get-PythonLibraryPathFileName -Tool $Tool
+        $expectedPayload = Get-PythonLibrarySitePackagesPath -Tool $Tool -Installer $Installer
+        $expectedContent = "$expectedPayload$([Environment]::NewLine)"
+        if (-not [string]::IsNullOrWhiteSpace($pathFilePath) -and
+            [IO.Path]::IsPathRooted($pathFilePath) -and
+            [string]::Equals((Split-Path -Leaf $pathFilePath), $expectedName, [StringComparison]::Ordinal) -and
+            $null -ne $pathFileItem -and
+            -not ($pathFileItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            [string]::Equals([IO.File]::ReadAllText($pathFilePath), $expectedContent, [StringComparison]::Ordinal)) {
+            Remove-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Remove-Item -LiteralPath $installDirectory -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Install-PythonUserLibrary {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Tool,
+
+        [Parameter(Mandatory = $true)]
+        [object]$Installer
+    )
+
+    $package = Get-RequiredInstallerValue -Installer $Installer -Name 'package' -ToolId $Tool['Id']
+    $installDirectory = Get-InstallDirectory -Tool $Tool -Installer $Installer
+    $sitePackagesPath = Get-PythonLibrarySitePackagesPath -Tool $Tool -Installer $Installer
+    if (-not $PSCmdlet.ShouldProcess($package, "Install Python library in $sitePackagesPath")) {
+        return
+    }
+
+    if (Test-Path -LiteralPath $installDirectory) {
+        throw "Managed Python library directory already exists: $installDirectory"
+    }
+
+    $pythonCommand = Get-PythonCommand
+    try {
+        Invoke-PythonCommand -PythonCommand $pythonCommand -Arguments @('-m', 'pip', '--version') | Out-Null
+    } catch {
+        throw "Tool '$($Tool['Id'])' requires pip for the selected Python: $($_.Exception.Message)"
+    }
+
+    $userSitePath = Get-SafePythonUserSitePath -PythonCommand $pythonCommand
+    $pathFilePath = Join-Path -Path $userSitePath -ChildPath (Get-PythonLibraryPathFileName -Tool $Tool)
+    if ($null -ne (Get-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue)) {
+        throw "Python path file already exists and is not managed by this installation: $pathFilePath"
+    }
+
+    $userSiteCreated = -not (Test-Path -LiteralPath $userSitePath -PathType Container)
+    try {
+        Confirm-Directory -Path $sitePackagesPath
+        Write-TraceDetail "Installing Python package '$package' in '$sitePackagesPath'."
+        Invoke-PythonCommand -PythonCommand $pythonCommand -Arguments @(
+            '-m',
+            'pip',
+            'install',
+            '--quiet',
+            '--target',
+            $sitePackagesPath,
+            $package
+        ) | Out-Null
+
+        Confirm-Directory -Path $userSitePath
+        $resolvedUserSite = Resolve-PhysicalDirectory `
+            -Path $userSitePath `
+            -MissingMessage 'Python user site path is inaccessible.'
+        $profileRoot = Resolve-PhysicalDirectory `
+            -Path (Get-UserProfileRoot) `
+            -MissingMessage 'Python user site requires a valid current user profile directory.'
+        if (-not (Test-PathInsideDirectory -Path $resolvedUserSite -Directory $profileRoot)) {
+            throw 'Python user site resolves outside the current user profile.'
+        }
+
+        if ($null -ne (Get-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue)) {
+            throw "Python path file already exists and is not managed by this installation: $pathFilePath"
+        }
+
+        $encoding = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText($pathFilePath, "$sitePackagesPath$([Environment]::NewLine)", $encoding)
+        $metadataPath = Get-PythonLibraryPathMetadataPath -Tool $Tool -Installer $Installer
+        [IO.File]::WriteAllText($metadataPath, "$pathFilePath$([Environment]::NewLine)", $encoding)
+
+        try {
+            $null = Get-PythonModuleVersion -Tool $Tool -Installer $Installer
+        } catch {
+            throw "Python module '$($Tool['Module'])' failed final verification: $($_.Exception.Message)"
+        }
+    } catch {
+        if (Test-Path -LiteralPath $pathFilePath -PathType Leaf) {
+            $expectedContent = "$sitePackagesPath$([Environment]::NewLine)"
+            if ([string]::Equals([IO.File]::ReadAllText($pathFilePath), $expectedContent, [StringComparison]::Ordinal)) {
+                Remove-Item -LiteralPath $pathFilePath -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        if (Test-Path -LiteralPath $installDirectory) {
+            Remove-Item -LiteralPath $installDirectory -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        if ($userSiteCreated -and (Test-Path -LiteralPath $userSitePath -PathType Container) -and
+            @(Get-ChildItem -LiteralPath $userSitePath -Force).Count -eq 0) {
+            Remove-Item -LiteralPath $userSitePath -Force -ErrorAction SilentlyContinue
+        }
+
+        throw
+    }
+}
+
 function Install-NpmGlobalTool {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -1973,6 +2359,7 @@ function Install-Tool {
         'uv_tool' { Install-UvTool -Tool $Tool -Installer $Installer }
         'pip' { Install-PipTool -Tool $Tool -Installer $Installer }
         'python_user' { Install-PythonUserTool -Tool $Tool -Installer $Installer }
+        'python_user_library' { Install-PythonUserLibrary -Tool $Tool -Installer $Installer }
         'brew' { Install-BrewTool -Tool $Tool -Installer $Installer }
         'winget' { Install-WingetTool -Tool $Tool -Installer $Installer }
         'chocolatey' { Install-ChocolateyTool -Tool $Tool -Installer $Installer }
@@ -2011,6 +2398,16 @@ function Test-ToolAvailable {
         [object]$Installer
     )
 
+    if ($Tool['VersionCheck'] -eq 'python_module') {
+        try {
+            $null = Get-PythonModuleVersion -Tool $Tool -Installer $Installer
+            return $true
+        } catch {
+            Write-TraceDetail "Python module '$($Tool['Module'])' is unavailable: $($_.Exception.Message)"
+            return $false
+        }
+    }
+
     if ($Installer['kind'] -eq 'powershell_gallery') {
         $package = Get-RequiredInstallerValue -Installer $Installer -Name 'package' -ToolId $Tool['Id']
         Write-TraceDetail "Checking PowerShell module availability for '$package'."
@@ -2031,6 +2428,10 @@ function Get-ToolVersion {
         [Parameter(Mandatory = $true)]
         [object]$Installer
     )
+
+    if ($Tool['VersionCheck'] -eq 'python_module') {
+        return Get-PythonModuleVersion -Tool $Tool -Installer $Installer
+    }
 
     if ($Installer['kind'] -eq 'powershell_gallery') {
         $package = Get-RequiredInstallerValue -Installer $Installer -Name 'package' -ToolId $Tool['Id']
@@ -2080,6 +2481,10 @@ function Get-ToolDirectory {
         [Parameter(Mandatory = $true)]
         [object]$Installer
     )
+
+    if ($Tool['VersionCheck'] -eq 'python_module') {
+        return Get-PythonModuleDirectory -Tool $Tool
+    }
 
     if ($Installer['kind'] -eq 'powershell_gallery') {
         $package = Get-RequiredInstallerValue -Installer $Installer -Name 'package' -ToolId $Tool['Id']
@@ -2245,6 +2650,10 @@ function Get-PathVerificationStatus {
         [object]$Result
     )
 
+    if (-not $Result.PathApplicable) {
+        return 'NotApplicable'
+    }
+
     if ($Result.Status -eq 'DryRun') {
         return 'Simulated'
     }
@@ -2372,6 +2781,10 @@ function Get-RemovalDisplayDirectory {
         [object]$Installer
     )
 
+    if ($Installer['kind'] -eq 'python_user_library') {
+        return Format-DirectoryPath -Directory (Get-InstallDirectory -Tool $Tool -Installer $Installer)
+    }
+
     try {
         return Get-ToolDirectory -Tool $Tool -Installer $Installer
     } catch {
@@ -2470,6 +2883,12 @@ function Invoke-RemoveMode {
             Write-Step "Removing tool '$($tool['Id'])' directory: $safeDirectory"
             $status = 'Failed'
             if ($PSCmdlet.ShouldProcess($safeDirectory, "Remove marked tool directory for $($tool['Id'])")) {
+                if ($installer['kind'] -eq 'python_user_library') {
+                    Remove-ManagedPythonLibraryExposure `
+                        -Tool $tool `
+                        -Installer $installer `
+                        -ManagedDirectory $safeDirectory
+                }
                 Remove-Item -LiteralPath $safeDirectory -Recurse -Force -ErrorAction Stop
                 if (Test-Path -LiteralPath $safeDirectory) {
                     throw 'Managed installation directory still exists after removal.'
@@ -2586,28 +3005,31 @@ foreach ($tool in $tools) {
     if (-not (Test-ToolSupportedOnPlatform -Installer $installer)) {
         $detail = Get-UnsupportedToolMessage -Tool $tool
         Write-WarningTrace $detail
-        $results.Add([pscustomobject]@{
-            Tool = $tool['Id']
-            Status = 'Skipped'
-            Directory = ''
-            Version = ''
-            Detail = $detail
-        })
+            $results.Add([pscustomobject]@{
+                Tool = $tool['Id']
+                Status = 'Skipped'
+                Directory = ''
+                Version = ''
+                Detail = $detail
+                PathApplicable = $tool['VersionCheck'] -ne 'python_module'
+            })
         continue
     }
 
     if ($DryRunEnabled) {
         Invoke-DryRunTool -Tool $tool -Installer $installer
-        $results.Add([pscustomobject]@{
-            Tool = $tool['Id']
-            Status = 'DryRun'
-            Directory = 'simulated'
-            Version = 'simulated'
-            Detail = 'Dry-run: simulated successful execution without modifications.'
-        })
+            $results.Add([pscustomobject]@{
+                Tool = $tool['Id']
+                Status = 'DryRun'
+                Directory = 'simulated'
+                Version = 'simulated'
+                Detail = 'Dry-run: simulated successful execution without modifications.'
+                PathApplicable = $tool['VersionCheck'] -ne 'python_module'
+            })
         continue
     }
 
+    $installedThisRun = $false
     try {
         $needsInstall = -not (Test-ToolAvailable -Tool $tool -Installer $installer)
         if (-not $needsInstall) {
@@ -2628,12 +3050,17 @@ foreach ($tool in $tools) {
             $status = 'Installed'
             Write-Step "Installing tool '$($tool['Id'])'."
             Install-Tool -Tool $tool -Installer $installer
+            $installedThisRun = $true
 
             Write-Step "Verifying tool '$($tool['Id'])' after installation."
             if (-not (Test-ToolAvailable -Tool $tool -Installer $installer)) {
                 $status = 'Missing'
                 if ([string]::IsNullOrWhiteSpace($detail)) {
                     $detail = 'Tool is still unavailable after installation.'
+                }
+                if ($installer['kind'] -eq 'python_user_library') {
+                    Undo-PythonUserLibraryInstall -Tool $tool -Installer $installer
+                    $installedThisRun = $false
                 }
             } else {
                 $directory = Get-ToolDirectory -Tool $tool -Installer $installer
@@ -2643,6 +3070,13 @@ foreach ($tool in $tools) {
             }
         }
     } catch {
+        if ($installedThisRun -and $installer['kind'] -eq 'python_user_library') {
+            try {
+                Undo-PythonUserLibraryInstall -Tool $tool -Installer $installer
+            } catch {
+                Write-WarningTrace "Rollback for '$($tool['Id'])' was incomplete: $($_.Exception.Message)"
+            }
+        }
         $status = 'Failed'
         $detail = $_.Exception.Message
         Write-WarningTrace "Tool '$($tool['Id'])' failed: $detail"
@@ -2654,6 +3088,7 @@ foreach ($tool in $tools) {
         Directory = $directory
         Version = $version
         Detail = $detail
+        PathApplicable = $tool['VersionCheck'] -ne 'python_module'
     })
 }
 
@@ -2669,8 +3104,13 @@ if ($CheckPathEnabled) {
 
     foreach ($result in $results) {
         $pathStatus = Get-PathVerificationStatus -Result $result
+        $pathDirectory = if ($result.PathApplicable) {
+            $result.Directory
+        } else {
+            "Python module: $($result.Directory)"
+        }
         Write-Output (
-            '{0,-22} {1,-10} {2}' -f $result.Tool, $pathStatus, $result.Directory
+            '{0,-22} {1,-13} {2}' -f $result.Tool, $pathStatus, $pathDirectory
         )
     }
 }

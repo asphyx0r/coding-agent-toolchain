@@ -158,6 +158,7 @@ Accepted strategies are `trusted_upstream`, `checksum`, and `signature`.
 | `linux_node_runtime` | `trusted_upstream` |
 | `npm_global` | `trusted_upstream` |
 | `pip` | `trusted_upstream` |
+| `python_user_library` | `trusted_upstream` |
 | `portable_archive` | `checksum` |
 | `powershell_gallery` | `trusted_upstream` |
 | `source_make` | `checksum` |
@@ -228,6 +229,9 @@ removal tests; they do not replace those tests.
 | `MANIFEST-014` | both | Existing config path points to a non-YAML file such as plain text, JSON, binary content, or another unsupported format. | Exit nonzero with a clear invalid-manifest or non-YAML message before any tool entry is processed. |
 | `MANIFEST-015` | both | Existing config file has YAML extension but invalid YAML structure for this manifest contract. | Exit nonzero with a clear invalid-manifest message before any tool entry is processed. |
 | `MANIFEST-016` | both | Existing command with `version_check: command_available`. | The command is treated as present without executing it as a version command. |
+| `MANIFEST-017` | both | Tool with `module`, `version_check: python_module`, and `python_user_library`. | The entry is accepted without an `executable`. |
+| `MANIFEST-018` | both | `python_module` entry missing `module`, or also defining `executable`. | Parsing fails with a field-specific diagnostic. |
+| `MANIFEST-019` | both | `python_user_library` paired with a command version check. | Parsing fails because the installer kind requires `python_module`. |
 
 ### Installer Dispatch Tests
 
@@ -254,6 +258,7 @@ external commands. The expected command arguments are part of the assertion.
 | `DISPATCH-016` | linux | `conda_forge` | Installs through the managed micromamba runtime and verifies the command. |
 | `DISPATCH-017` | both | unsupported kind | Tool result is `Failed` with unsupported-kind detail. |
 | `DISPATCH-018` | linux | `direct_binary` pointing to AppImage | Routes to AppImage extraction instead of raw direct-binary installation. |
+| `DISPATCH-019` | both | `python_user_library` | Uses the selected Python and exact `pip install --quiet --target <payload>/site-packages PyYAML` arguments, then writes the managed `.pth` and verifies the import and distribution version. |
 
 ### Installation Flow Tests
 
@@ -269,6 +274,10 @@ external commands. The expected command arguments are part of the assertion.
 | `INSTALL-008` | both | Dry-run with a supported installer. | Status is `DryRun`; no command, download, marker, or path write occurs. |
 | `INSTALL-009` | both | Dry-run with an unavailable installer. | Status is `Skipped`; no state changes occur. |
 | `INSTALL-010` | both | Verbose install path. | Debug output includes installer kind and resolved paths without changing behavior. |
+| `INSTALL-011` | both | PyYAML import and distribution already available. | Status is `Present`; no payload, `.pth`, marker, metadata, or ownership is created. |
+| `INSTALL-012` | both | PyYAML absent and installation succeeds. | Status is `Installed`; payload, exact `.pth`, metadata, marker, and distribution version are reported. |
+| `INSTALL-013` | both | Run again after managed PyYAML installation. | Status is `Present`; pip is not called again and managed files are unchanged. |
+| `INSTALL-014` | both | Disabled or inaccessible user site, pip failure, final import failure, or unmanaged `.pth` conflict. | Installation fails explicitly and leaves no new payload or `.pth`; an existing conflicting file remains unchanged. |
 
 ### Prefix and Path Tests
 
@@ -293,6 +302,7 @@ external commands. The expected command arguments are part of the assertion.
 | `PATH-017` | both | Prefix path cannot be created, resolved, or accessed because of permissions, read-only media, reserved names, or missing parent directories. | Exit nonzero with an invalid-prefix diagnostic before any state change. |
 | `PATH-018` | both | Prefix path is a symlink, junction, or equivalent path that appears under the user root but resolves outside it. | Exit nonzero and no outside-user-root target is created, modified, or removed. |
 | `PATH-019` | both | System directory or absolute `XDG_DATA_HOME` outside `HOME` is supplied through prefix, environment-derived default root, command publication path, or installer output path. | Exit nonzero and no outside-user-root content is created, modified, or removed. |
+| `PATH-020` | both | Run `--check-path` for a Python module entry. | Status is `NotApplicable` with a `Python module` indication; no missing-`PATH` failure is reported. |
 
 ### Removal Safety Tests
 
@@ -313,6 +323,8 @@ external commands. The expected command arguments are part of the assertion.
 | `REMOVE-013` | both | Obsolete persistent `PATH` entry remains after removal. | Summary lists the obsolete entry and exits nonzero. |
 | `REMOVE-014` | both | Unsupported platform installer in remove mode. | Status is `Skipped`; no removal is attempted. |
 | `REMOVE-015` | windows | PowerShell `-WhatIf` removal. | Removal is not confirmed and status is `Skipped`. |
+| `REMOVE-016` | both | Remove managed PyYAML after the selected Python user-site path changes. | The recorded original `.pth` is validated and removed before the payload; `pip uninstall` is never called. |
+| `REMOVE-017` | both | PyYAML marker, metadata, `.pth` name, location, or exact content is inconsistent. | Removal is refused and both the unproven file and payload remain unchanged. |
 
 ### Archive and Release Asset Tests
 
@@ -359,6 +371,7 @@ installer block and the platform script skips the tool.
 | `TOOL-022` | `codespell` | `pip` | `pip` | `DISPATCH-001` |
 | `TOOL-023` | `actions-runner` | `portable_archive` | `portable_archive` | `DISPATCH-011`, `ARCHIVE-003` |
 | `TOOL-024` | `actionlint` | `github_release_asset` | `github_release_asset` | `DISPATCH-010`, `ARCHIVE-001`, `ARCHIVE-003`, `ARCHIVE-008` |
+| `TOOL-025` | `pyyaml` | `python_user_library` | `python_user_library` | `DISPATCH-019`, `INSTALL-011` through `INSTALL-014`, `PATH-020`, `REMOVE-016`, `REMOVE-017` |
 
 ### Documentation Consistency Tests
 
