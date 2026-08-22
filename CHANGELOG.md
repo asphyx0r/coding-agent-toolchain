@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.2.0
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| ad1735c | chore(rules): sync agent rules to v1.42.0 | asphyx |
+| 4ab0c31 | chore(agents): sync rules to v1.41.2 | asphyx |
+
 ## v2.1.0
 
 | References | Description | Author(s) |
