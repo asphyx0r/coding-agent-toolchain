@@ -8,8 +8,10 @@ identified as `1.7.12+gsk.pr651.1`, with provenance line
 
 The dedicated prerelease is `v2.2.1-actionlint-pr651.1` in
 `asphyx0r/coding-agent-toolchain`. Its branch remains separate from `master`,
-and the existing `v2.2.0` release retains Latest. Installer code, tool
-configuration and validation workflows are unchanged in this snapshot.
+and the existing `v2.2.0` release retains Latest. Installer code and tool
+configuration are unchanged. The Linux validation job is pinned to
+`ubuntu-24.04` to retain the locked Python 3.13.1 distribution. Other CI
+versions, steps, permissions and 30-minute job limits are unchanged.
 
 The [distribution manifest](../../distributions/actionlint-pr651.json) records
 the four exact asset names, sizes, SHA-256 sums and planned download base URL.
