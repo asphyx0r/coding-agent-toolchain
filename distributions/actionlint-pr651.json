@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "tool": "actionlint",
+  "version": "1.7.12+gsk.pr651.1",
+  "installedFrom": "git-starter-kit-local-pr651-r1",
+  "distribution": {
+    "repository": "asphyx0r/coding-agent-toolchain",
+    "tag": "v2.2.1-actionlint-pr651.1",
+    "branchBaseCommit": "37ed3efe39034a4044c14995d9514c3263ef9add",
+    "prerelease": true,
+    "makeLatest": false,
+    "downloadBaseUrl": "https://github.com/asphyx0r/coding-agent-toolchain/releases/download/v2.2.1-actionlint-pr651.1"
+  },
+  "verificationScope": "Frozen local publication contract; public downloads require subsequent verification",
+  "assets": [
+    {
+      "name": "actionlint-1.7.12-gsk.pr651.1-linux-amd64",
+      "size": 6058146,
+      "sha256": "52726ca03645f02c089826e5cf27bb7764e828eacac42225c23e77dbd16c8a89",
+      "platform": "linux-amd64"
+    },
+    {
+      "name": "actionlint-1.7.12-gsk.pr651.1-windows-amd64.exe",
+      "size": 6415872,
+      "sha256": "2616bfb97894d1048481d2d03f5f7165957e1e6a59727ba1131d48e063b1fff3",
+      "platform": "windows-amd64"
+    },
+    {
+      "name": "actionlint-pr651-provenance.zip",
+      "size": 57887,
+      "sha256": "039c9cb995a28536bbb0930710794e00ed41339ada8d855abe883673ecf083b6"
+    },
+    {
+      "name": "SHA256SUMS",
+      "size": 320,
+      "sha256": "55fec0b6d34790311056d4ca42d9c248e9310c9a94eed525ff56b02bbd1db3e9"
+    }
+  ],
+  "sourceProvenance": {
+    "repository": "https://github.com/rhysd/actionlint",
+    "baseCommit": "914e7df21a07ef503a81201c76d2b11c789d3fca",
+    "patchCommit": "fd33e9f582a01a02885c93ae3775e1190cf63653"
+  }
+}
