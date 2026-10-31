@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.2.1-actionlint-pr651.1
+
+| References | Description | Author(s) |
+| --- | --- | --- |
+| cf637e1 | docs(actionlint): record qualified distribution | asphyx |
+
 ## v2.2.0
 
 | References | Description | Author(s) |
