@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 | References | Description | Author(s) |
 | --- | --- | --- |
+| 0c4388f | fix(ci): pin Linux validation to Ubuntu 24.04 | asphyx |
 | cf637e1 | docs(actionlint): record qualified distribution | asphyx |
 
 ## v2.2.0
